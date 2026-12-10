@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#FF5A36">
+  <meta name="description" content="Converse com quem está a até 100 m de você.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Vizin">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <title>Vizin</title>
+</head>
+<body>
+  <main id="join" class="screen join">
+    <div class="rings" aria-hidden="true"><span></span><span></span><span></span></div>
+    <div class="join-inner">
+      <h1 class="logo">vizin<span>.</span></h1>
+      <p class="tagline">Converse com quem está a até 100&nbsp;m de você. Tudo some em 2&nbsp;horas.</p>
+      <form id="join-form" class="join-form">
+        <label for="name">Como quer ser chamado?</label>
+        <input id="name" name="name" maxlength="24" autocomplete="nickname" placeholder="Seu apelido" required>
+        <button id="join-btn" type="submit">Entrar</button>
+      </form>
+      <p id="join-error" class="join-error" role="alert"></p>
+      <p class="fineprint">Sua localização exata nunca é mostrada para ninguém.</p>
+    </div>
+  </main>
+
+  <main id="chat" class="screen chat" hidden>
+    <header class="top">
+      <span class="brand">vizin<span>.</span></span>
+      <span class="presence"><span class="pulse" aria-hidden="true"></span><span id="presence">Procurando vizins…</span></span>
+      <span id="radius" class="radius" title="Raio de alcance">100 m</span>
+    </header>
+    <div id="banner" class="banner" hidden></div>
+    <div id="status" class="status" hidden>Reconectando…</div>
+
+    <section class="feed" id="feed">
+      <div id="empty" class="empty">
+        <p class="empty-title">Silêncio por aqui.</p>
+        <p>Puxa assunto! As mensagens somem em 2 horas.</p>
+      </div>
+      <ol id="messages" class="messages" aria-live="polite"></ol>
+    </section>
+
+    <div id="devbar" class="devbar" hidden>
+      <span>dev · mover 50 m:</span>
+      <button type="button" data-move="n">↑</button>
+      <button type="button" data-move="s">↓</button>
+      <button type="button" data-move="w">←</button>
+      <button type="button" data-move="e">→</button>
+      <button type="button" data-move="far">+2 km</button>
+    </div>
+
+    <form id="composer" class="composer">
+      <input id="text" maxlength="280" placeholder="Fala com a vizinhança…" autocomplete="off" enterkeyhint="send" aria-label="Mensagem">
+      <button type="submit" aria-label="Enviar">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 12l16-8-6 16-2-7-8-1z" fill="currentColor"/></svg>
+      </button>
+    </form>
+  </main>
+
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <p id="sheet-title" class="sheet-title"></p>
+      <button id="sheet-block" type="button">Bloquear</button>
+      <button id="sheet-report" type="button" class="danger">Denunciar e bloquear</button>
+      <button id="sheet-cancel" type="button" class="ghost">Cancelar</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

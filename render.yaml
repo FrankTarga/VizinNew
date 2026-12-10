@@ -1,0 +1,13 @@
+# Configuração do Render (Blueprint): New → Blueprint → escolha este repositório.
+services:
+  - type: web
+    name: vizin
+    runtime: node
+    plan: free
+    region: virginia
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

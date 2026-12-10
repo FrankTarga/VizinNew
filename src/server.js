@@ -1,0 +1,197 @@
+'use strict';
+// Servidor HTTP (arquivos do PWA) + WebSocket em /ws.
+//
+// Protocolo (JSON):
+//   cliente → servidor
+//     { t: 'hello', token?, name, lat, lng }   entra (ou volta) no chat
+//     { t: 'loc', lat, lng }                   nova posição
+//     { t: 'msg', text }                       envia mensagem
+//     { t: 'block', id } / { t: 'report', id } id público do autor
+//   servidor → cliente
+//     { t: 'welcome', token, id, name }
+//     { t: 'meta', radius, baseRadius, nearby }
+//     { t: 'add', messages: [...] } / { t: 'remove', ids: [...] }
+//     { t: 'error', message }
+// Coordenadas só entram; nunca saem.
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { WebSocketServer } = require('ws');
+const { Vizin, VizinError, messageDto } = require('./core');
+
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
+};
+
+function serveStatic(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405).end();
+    return;
+  }
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  } catch {
+    res.writeHead(400).end();
+    return;
+  }
+  if (pathname === '/healthz') {
+    res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+    return;
+  }
+  if (pathname.endsWith('/')) pathname += 'index.html';
+  const file = path.join(PUBLIC_DIR, path.normalize(pathname));
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) {
+    res.writeHead(403).end();
+    return;
+  }
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      res.writeHead(404, { 'content-type': 'text/plain' }).end('não encontrado');
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': TYPES[path.extname(file)] || 'application/octet-stream',
+      'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff',
+    });
+    res.end(req.method === 'HEAD' ? undefined : data);
+  });
+}
+
+function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), tickMs = 5000 } = {}) {
+  const server = http.createServer(serveStatic);
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
+  const sessions = new Set(); // { ws, user, sent: Set<msgId>, meta: string }
+
+  const send = (ws, data) => {
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));
+  };
+
+  // Envia a cada sessão só o que mudou desde o último envio.
+  function pushTo(s) {
+    const view = vizin.viewFor(s.user);
+    const meta = { t: 'meta', radius: view.radius, baseRadius: view.baseRadius, nearby: view.nearby };
+    const metaKey = JSON.stringify(meta);
+    if (metaKey !== s.meta) {
+      s.meta = metaKey;
+      send(s.ws, meta);
+    }
+    const visible = new Set(view.messages.map((m) => m.id));
+    const removed = [...s.sent].filter((id) => !visible.has(id));
+    const added = view.messages.filter((m) => !s.sent.has(m.id));
+    if (removed.length) send(s.ws, { t: 'remove', ids: removed });
+    if (added.length) send(s.ws, { t: 'add', messages: added.map((m) => messageDto(m, s.user)) });
+    s.sent = visible;
+  }
+
+  const pushAll = () => {
+    for (const s of sessions) pushTo(s);
+  };
+
+  function handle(s, d) {
+    if (d.t === 'hello') {
+      if (s.user) return;
+      const user = vizin.join({ token: d.token, name: d.name, lat: d.lat, lng: d.lng });
+      vizin.connect(user);
+      s.user = user;
+      sessions.add(s);
+      send(s.ws, { t: 'welcome', token: user.token, id: user.id, name: user.name });
+      pushAll();
+      return;
+    }
+    if (!s.user) throw new VizinError('Sessão não iniciada.');
+    switch (d.t) {
+      case 'loc':
+        if (vizin.updateLocation(s.user, d.lat, d.lng)) pushAll();
+        break;
+      case 'msg':
+        vizin.postMessage(s.user, d.text);
+        pushAll();
+        break;
+      case 'block':
+        vizin.block(s.user, d.id);
+        pushAll();
+        break;
+      case 'report':
+        vizin.report(s.user, d.id);
+        pushAll();
+        break;
+      default:
+        break;
+    }
+  }
+
+  wss.on('connection', (ws) => {
+    const s = { ws, user: null, sent: new Set(), meta: '' };
+    ws.isAlive = true;
+    ws.on('pong', () => {
+      ws.isAlive = true;
+    });
+    ws.on('message', (raw) => {
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (!data || typeof data !== 'object') return;
+      try {
+        handle(s, data);
+      } catch (err) {
+        if (err instanceof VizinError) send(ws, { t: 'error', message: err.message });
+        else console.error(err);
+      }
+    });
+    ws.on('close', () => {
+      if (!s.user) return;
+      sessions.delete(s);
+      vizin.disconnect(s.user);
+      pushAll();
+    });
+  });
+
+  // Mantém presença, expira mensagens e derruba conexões mortas.
+  let tick = 0;
+  const timer = setInterval(() => {
+    tick += 1;
+    if (tick % 6 === 0) {
+      for (const ws of wss.clients) {
+        if (!ws.isAlive) {
+          ws.terminate();
+          continue;
+        }
+        ws.isAlive = false;
+        ws.ping();
+      }
+    }
+    vizin.touchConnected();
+    vizin.sweep();
+    pushAll();
+  }, tickMs);
+
+  const ready = new Promise((resolve) => server.listen(port, () => resolve(server.address().port)));
+
+  async function close() {
+    clearInterval(timer);
+    for (const ws of wss.clients) ws.terminate();
+    await new Promise((resolve) => wss.close(resolve));
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  return { server, vizin, ready, close, pushAll };
+}
+
+if (require.main === module) {
+  const { ready } = start();
+  ready.then((port) => console.log(`Vizin rodando em http://localhost:${port}`));
+}
+
+module.exports = { start };

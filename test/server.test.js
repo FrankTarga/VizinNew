@@ -1,0 +1,126 @@
+'use strict';
+// Sobe o servidor de verdade e conversa com ele por WebSocket.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { start } = require('../src/server');
+const { Vizin } = require('../src/core');
+
+const BASE = { lat: -23.5503, lng: -46.6339 };
+const north = (m) => ({ lat: BASE.lat + m / 111_320, lng: BASE.lng });
+
+/** Cliente de teste que guarda tudo o que recebeu. */
+function client(port) {
+  const ws = new WebSocket(`ws://localhost:${port}/ws`);
+  const received = [];
+  const waiters = [];
+  ws.addEventListener('message', (e) => {
+    const data = JSON.parse(e.data);
+    received.push({ data, raw: e.data });
+    for (const w of [...waiters]) {
+      if (w.match(data)) {
+        waiters.splice(waiters.indexOf(w), 1);
+        w.resolve(data);
+      }
+    }
+  });
+  const opened = new Promise((resolve) => ws.addEventListener('open', resolve));
+  return {
+    received,
+    send: async (data) => {
+      await opened;
+      ws.send(JSON.stringify(data));
+    },
+    next(match) {
+      const found = received.find((r) => match(r.data) && !r.used);
+      if (found) {
+        found.used = true;
+        return Promise.resolve(found.data);
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('tempo esgotado esperando mensagem')), 2000);
+        waiters.push({
+          match: (d) => {
+            if (!match(d)) return false;
+            const r = received.findLast((x) => x.data === d);
+            if (r) r.used = true;
+            clearTimeout(timer);
+            return true;
+          },
+          resolve,
+        });
+      });
+    },
+    close: () => ws.close(),
+  };
+}
+
+test('fluxo completo pelo WebSocket, sem vazar coordenadas', async (t) => {
+  // Sem limite de frequência de posição, para o teste não precisar esperar 2 s.
+  const vizin = new Vizin({ config: { minLocationIntervalMs: 0 } });
+  const app = start({ port: 0, tickMs: 60_000, vizin });
+  const port = await app.ready;
+  t.after(() => app.close());
+
+  const ana = client(port);
+  await ana.send({ t: 'hello', name: 'Ana', ...BASE });
+  const welcome = await ana.next((d) => d.t === 'welcome');
+  assert.equal(welcome.name, 'Ana');
+  assert.match(welcome.token, /^[0-9a-f]{48}$/);
+  const soloMeta = await ana.next((d) => d.t === 'meta');
+  assert.equal(soloMeta.nearby, 0);
+  assert.equal(soloMeta.radius, 1000);
+
+  const bia = client(port);
+  await bia.send({ t: 'hello', name: 'Bia', ...north(40) });
+  await bia.next((d) => d.t === 'welcome');
+  const meta = await ana.next((d) => d.t === 'meta' && d.nearby === 1);
+  assert.equal(meta.radius, 100);
+
+  await bia.send({ t: 'msg', text: 'alguém aí?' });
+  const add = await ana.next((d) => d.t === 'add');
+  assert.equal(add.messages[0].text, 'alguém aí?');
+  assert.equal(add.messages[0].name, 'Bia');
+  assert.equal(add.messages[0].mine, false);
+  const own = await bia.next((d) => d.t === 'add');
+  assert.equal(own.messages[0].mine, true);
+
+  // Ana se afasta 3 km: a mensagem de Bia é removida da tela dela.
+  await ana.send({ t: 'loc', ...north(3000) });
+  const removed = await ana.next((d) => d.t === 'remove');
+  assert.deepEqual(removed.ids, [add.messages[0].id]);
+
+  // Erros chegam como mensagem amigável.
+  await ana.send({ t: 'msg', text: '   ' });
+  const err = await ana.next((d) => d.t === 'error');
+  assert.equal(err.message, 'Mensagem vazia.');
+
+  // Nenhuma coordenada nem token alheio em nada que o servidor mandou.
+  for (const { raw } of [...ana.received, ...bia.received]) {
+    assert.doesNotMatch(raw, /"lat"|"lng"|-23\.5|-46\.6/);
+  }
+  const anaRaw = ana.received.map((r) => r.raw).join('\n');
+  const biaToken = bia.received.find((r) => r.data.t === 'welcome').data.token;
+  assert.ok(!anaRaw.includes(biaToken));
+
+  ana.close();
+  bia.close();
+});
+
+test('serve o PWA e bloqueia path traversal', async (t) => {
+  const app = start({ port: 0, tickMs: 60_000 });
+  const port = await app.ready;
+  t.after(() => app.close());
+
+  const home = await fetch(`http://localhost:${port}/`);
+  assert.equal(home.status, 200);
+  assert.match(home.headers.get('content-type'), /text\/html/);
+  assert.match(await home.text(), /vizin/);
+
+  const manifest = await fetch(`http://localhost:${port}/manifest.webmanifest`);
+  assert.equal(manifest.status, 200);
+
+  const sneaky = await fetch(`http://localhost:${port}/..%2fsrc%2fcore.js`);
+  assert.ok([403, 404].includes(sneaky.status));
+  const missing = await fetch(`http://localhost:${port}/nada.js`);
+  assert.equal(missing.status, 404);
+});

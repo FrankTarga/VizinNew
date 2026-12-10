@@ -1,0 +1,17 @@
+{
+  "name": "vizin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chat hiperlocal e efêmero entre vizins num raio de 100 m",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

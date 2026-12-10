@@ -1,0 +1,180 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Vizin, VizinError, distanceMeters } = require('../src/core');
+
+const BASE = { lat: -23.5503, lng: -46.6339 };
+
+/** Ponto a `north` metros ao norte e `east` metros a leste de BASE. */
+function at(north = 0, east = 0) {
+  return {
+    lat: BASE.lat + north / 111_320,
+    lng: BASE.lng + east / (111_320 * Math.cos((BASE.lat * Math.PI) / 180)),
+  };
+}
+
+function setup() {
+  let t = 1_000_000;
+  const clock = {
+    now: () => t,
+    advance: (ms) => {
+      t += ms;
+    },
+  };
+  const vizin = new Vizin({ now: clock.now });
+  const person = (name, north = 0, east = 0) => {
+    const user = vizin.join({ name, ...at(north, east) });
+    vizin.connect(user);
+    return user;
+  };
+  return { vizin, clock, person };
+}
+
+test('distância calculada bate com o deslocamento', () => {
+  assert.ok(Math.abs(distanceMeters(at(0), at(100)) - 100) < 1);
+  assert.ok(Math.abs(distanceMeters(at(0), at(0, 300)) - 300) < 1);
+});
+
+test('vê mensagens e conta pessoas no raio de 100 m', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 60);
+  vizin.postMessage(bia, 'oi');
+  clock.advance(1000);
+
+  const view = vizin.viewFor(ana);
+  assert.equal(view.radius, 100);
+  assert.equal(view.nearby, 1);
+  assert.deepEqual(view.messages.map((m) => m.text), ['oi']);
+});
+
+test('raio cresce para 500 m e depois 1 km quando não há ninguém perto', () => {
+  const { vizin, person } = setup();
+  const ana = person('Ana');
+  assert.equal(vizin.viewFor(ana).radius, 1000, 'sozinha: raio máximo');
+
+  const caio = person('Caio', 800);
+  assert.equal(vizin.viewFor(ana).radius, 1000);
+  assert.equal(vizin.viewFor(ana).nearby, 1);
+
+  person('Bia', 300);
+  assert.equal(vizin.viewFor(ana).radius, 500);
+  assert.equal(vizin.viewFor(ana).nearby, 1, 'Caio (800 m) fica fora do raio de 500 m');
+
+  person('Duda', 50);
+  assert.equal(vizin.viewFor(ana).radius, 100);
+  assert.ok(caio);
+});
+
+test('quem saiu há menos de 15 min ainda segura o raio; depois disso o raio cresce', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 50);
+  vizin.disconnect(bia);
+
+  clock.advance(10 * 60_000);
+  vizin.touchConnected();
+  let view = vizin.viewFor(ana);
+  assert.equal(view.radius, 100);
+  assert.equal(view.nearby, 0, 'desconectada não conta como presente');
+
+  clock.advance(6 * 60_000);
+  vizin.touchConnected();
+  view = vizin.viewFor(ana);
+  assert.equal(view.radius, 1000);
+});
+
+test('mensagem some quando a pessoa sai do raio', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 50);
+  vizin.postMessage(bia, 'aqui na praça');
+  assert.equal(vizin.viewFor(ana).messages.length, 1);
+
+  clock.advance(5000);
+  vizin.updateLocation(ana, at(3000).lat, at(3000).lng);
+  const view = vizin.viewFor(ana);
+  assert.equal(view.messages.length, 0);
+});
+
+test('mensagens expiram depois de 2 horas', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 20);
+  vizin.postMessage(bia, 'antiga');
+
+  clock.advance(2 * 60 * 60_000 - 1000);
+  assert.equal(vizin.viewFor(ana).messages.length, 1);
+
+  clock.advance(1000);
+  assert.equal(vizin.viewFor(ana).messages.length, 0);
+  vizin.sweep();
+  assert.equal(vizin.messages.size, 0);
+});
+
+test('bloquear esconde mensagens e presença só para quem bloqueou', () => {
+  const { vizin, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 20);
+  const caio = person('Caio', 30);
+  vizin.postMessage(bia, 'chata');
+
+  vizin.block(ana, bia.id);
+  assert.equal(vizin.viewFor(ana).messages.length, 0);
+  assert.equal(vizin.viewFor(ana).nearby, 1);
+  assert.equal(vizin.viewFor(caio).messages.length, 1);
+});
+
+test('shadowban após 3 denúncias de pessoas diferentes; o banido não percebe', () => {
+  const { vizin, clock, person } = setup();
+  const troll = person('Troll');
+  const [a, b, c, d] = ['A', 'B', 'C', 'D'].map((n, i) => person(n, 10 + i));
+  vizin.postMessage(troll, 'spam');
+
+  vizin.report(a, troll.id);
+  vizin.report(a, troll.id); // repetida não conta
+  vizin.report(b, troll.id);
+  assert.equal(vizin.isShadowbanned(troll), false);
+  assert.equal(vizin.viewFor(d).messages.length, 1);
+
+  vizin.report(c, troll.id);
+  assert.equal(vizin.isShadowbanned(troll), true);
+  assert.equal(vizin.viewFor(d).messages.length, 0, 'terceiros deixam de ver');
+
+  clock.advance(1000);
+  vizin.postMessage(troll, 'mais spam');
+  assert.equal(vizin.viewFor(troll).messages.length, 2, 'o banido continua vendo as próprias');
+  assert.equal(vizin.viewFor(d).messages.length, 0);
+});
+
+test('valida nome, mensagem, coordenadas e limita frequência', () => {
+  const { vizin, clock, person } = setup();
+  assert.throws(() => vizin.join({ name: '   ', ...at() }), VizinError);
+  assert.throws(() => vizin.join({ name: 'X', lat: 200, lng: 0 }), VizinError);
+  assert.throws(() => vizin.join({ name: 'X', lat: '1', lng: 0 }), VizinError);
+
+  const ana = person('  Ana\u0000  Maria  ');
+  assert.equal(ana.name, 'Ana Maria');
+  assert.equal(person('x'.repeat(50)).name.length, 24);
+
+  assert.throws(() => vizin.postMessage(ana, '   '), VizinError);
+  const msg = vizin.postMessage(ana, 'y'.repeat(500));
+  assert.equal(msg.text.length, 280);
+  assert.throws(() => vizin.postMessage(ana, 'rápido demais'), VizinError);
+  clock.advance(1000);
+  assert.doesNotThrow(() => vizin.postMessage(ana, 'agora pode'));
+
+  assert.equal(vizin.updateLocation(ana, at(10).lat, at(10).lng), false, 'menos de 2 s desde a última');
+  clock.advance(2000);
+  assert.equal(vizin.updateLocation(ana, at(10).lat, at(10).lng), true);
+});
+
+test('reentrar com o token mantém identidade e troca o nome', () => {
+  const { vizin, person } = setup();
+  const ana = person('Ana');
+  const again = vizin.join({ token: ana.token, name: 'Aninha', ...at(5) });
+  assert.equal(again, ana);
+  assert.equal(again.name, 'Aninha');
+  const other = vizin.join({ token: 'inventado', name: 'Ana', ...at() });
+  assert.notEqual(other.id, ana.id);
+});

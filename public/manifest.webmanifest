@@ -1,0 +1,13 @@
+{
+  "name": "Vizin",
+  "short_name": "Vizin",
+  "description": "Converse com quem está a até 100 m de você.",
+  "lang": "pt-BR",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf6f0",
+  "theme_color": "#ff5a36",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
