@@ -24,6 +24,11 @@ const DEFAULTS = {
   bestFixWindowMs: 60_000,
   // Quantos ids de envio (cid) lembrar por pessoa, para ignorar reenvios.
   recentCidLimit: 100,
+  // Distância real de cada faixa, em metros. A tela e o protocolo continuam
+  // usando o rótulo (100 / 500 / 1000); faixa ausente daqui vale o próprio rótulo.
+  // TESTE TEMPORÁRIO: "1 km" alcança 4 km de verdade, sem mostrar isso a ninguém.
+  // Para voltar ao normal, troque por {} (ou 1000: 1000).
+  reachMeters: { 1000: 4000 },
 };
 
 class VizinError extends Error {
@@ -286,7 +291,12 @@ class Vizin {
       nearest = Math.min(nearest, this.gap(user, msg));
     }
     const tiers = this.cfg.radiusTiers;
-    return tiers.find((tier) => nearest <= tier) ?? tiers[tiers.length - 1];
+    return tiers.find((tier) => nearest <= this.reach(tier)) ?? tiers[tiers.length - 1];
+  }
+
+  /** Distância real (metros) de uma faixa, a partir do rótulo mostrado na tela. */
+  reach(radius) {
+    return this.cfg.reachMeters[radius] ?? radius;
   }
 
   /**
@@ -328,9 +338,9 @@ class Vizin {
       if (other === user || other.connections === 0 || user.blocked.has(other.id)) continue;
       const them = radii.get(other) ?? { radius: this.radiusFor(other), fixed: other.radiusPref !== null };
       const gap = this.gap(user, other);
-      if (gap <= this.pairRadius(me, them)) nearby += 1;
+      if (gap <= this.reach(this.pairRadius(me, them))) nearby += 1;
       tierList.forEach((tier, i) => {
-        if (gap <= this.pairRadius({ radius: tier, fixed: true }, them)) tierCounts[i] += 1;
+        if (gap <= this.reach(this.pairRadius({ radius: tier, fixed: true }, them))) tierCounts[i] += 1;
       });
     }
     const tiers = tierList.map((tier, i) => ({ radius: tier, nearby: tierCounts[i] }));
@@ -339,10 +349,11 @@ class Vizin {
     const messages = [];
     for (const msg of this.messages.values()) {
       if (msg.createdAt <= expiresBefore || !this.canSee(user, msg)) continue;
-      const limit =
+      const limit = this.reach(
         msg.author === user
           ? me.radius
-          : this.pairRadius(me, { radius: msg.authorRadius, fixed: msg.authorFixed });
+          : this.pairRadius(me, { radius: msg.authorRadius, fixed: msg.authorFixed }),
+      );
       const gap = this.gap(user, msg);
       const deliveredAt = user.seen.get(msg.id);
       // Já entregue: só some se a pessoa se afastar de verdade.

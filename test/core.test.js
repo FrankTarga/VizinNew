@@ -21,7 +21,8 @@ function setup() {
       t += ms;
     },
   };
-  const vizin = new Vizin({ now: clock.now });
+  // Testa o produto normal (cada faixa alcança o que diz), sem o teste temporário de 4 km.
+  const vizin = new Vizin({ now: clock.now, config: { reachMeters: {} } });
   const person = (name, north = 0, east = 0) => {
     const user = vizin.join({ name, ...at(north, east) });
     vizin.connect(user);
@@ -367,6 +368,28 @@ test('mensagem usa a melhor leitura de GPS do último minuto', () => {
   vizin.updateLocation(ana, at(400).lat, at(400).lng, 150);
   const later = vizin.postMessage(ana, 'tchau');
   assert.ok(Math.abs(later.lat - at(400).lat) < 1e-9);
+});
+
+test('teste temporário: "1 km" alcança 4 km, mas a tela continua dizendo 1 km', () => {
+  let t = 1_000_000;
+  const vizin = new Vizin({ now: () => t }); // configuração padrão, a que está no ar
+  assert.equal(vizin.cfg.reachMeters[1000], 4000);
+  const voce = vizin.join({ name: 'Você', ...at(0) });
+  const amigo = vizin.join({ name: 'Amigo', ...at(3500) });
+  const longe = vizin.join({ name: 'Longe', ...at(4500) });
+  for (const u of [voce, amigo, longe]) vizin.connect(u);
+  vizin.setRadius(voce, 1000);
+  vizin.setRadius(amigo, 1000);
+  vizin.postMessage(voce, 'oi de 3,5 km');
+  t += 1000;
+
+  const view = vizin.viewFor(amigo);
+  assert.equal(view.radius, 1000, 'a tela mostra 1 km');
+  assert.equal(view.messages.length, 1, 'mas a mensagem a 3,5 km chega');
+  assert.equal(vizin.viewFor(longe).messages.length, 0, 'a 4,5 km não chega');
+  // Faixas menores seguem iguais.
+  assert.equal(vizin.reach(100), 100);
+  assert.equal(vizin.reach(500), 500);
 });
 
 test('reentrar com o token mantém identidade e troca o nome', () => {

@@ -56,7 +56,7 @@ function client(port) {
 
 test('fluxo completo pelo WebSocket, sem vazar coordenadas', async (t) => {
   // Sem limite de frequência de posição, para o teste não precisar esperar 2 s.
-  const vizin = new Vizin({ config: { minLocationIntervalMs: 0 } });
+  const vizin = new Vizin({ config: { minLocationIntervalMs: 0, reachMeters: {} } });
   const app = start({ port: 0, tickMs: 60_000, vizin });
   const port = await app.ready;
   t.after(() => app.close());
