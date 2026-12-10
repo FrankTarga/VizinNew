@@ -169,6 +169,44 @@ test('valida nome, mensagem, coordenadas e limita frequência', () => {
   assert.equal(vizin.updateLocation(ana, at(10).lat, at(10).lng), true);
 });
 
+test('GPS impreciso: a precisão aproxima pessoas, mas com limite de 100 m cada', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  // Mesma casa, mas o GPS de Bia "jogou" ela 250 m para o lado.
+  const bia = vizin.join({ name: 'Bia', ...at(250), acc: 180 });
+  vizin.connect(bia);
+  // 250 − 100 = 150 m: fora dos 100 m, então o raio de Ana sobe para 500 m.
+  assert.equal(vizin.viewFor(ana).radius, 500);
+
+  clock.advance(2000);
+  vizin.updateLocation(ana, at(0).lat, at(0).lng, 60);
+  // 250 m − 100 (folga máxima de Bia) − 60 (Ana) = 90 m → dentro de 100 m.
+  assert.equal(vizin.viewFor(ana).radius, 100);
+  assert.equal(vizin.viewFor(ana).nearby, 1);
+  vizin.postMessage(bia, 'tô na sala');
+  assert.equal(vizin.viewFor(ana).messages.length, 1);
+
+  // Precisão absurda ou inválida não passa do limite / vira zero.
+  assert.equal(vizin.slackFor(5000), 100);
+  assert.equal(vizin.slackFor(-1), 0);
+  assert.equal(vizin.slackFor('50'), 0);
+  assert.equal(vizin.slackFor(NaN), 0);
+});
+
+test('posição que chega cedo demais não se perde: é aplicada depois', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 3000);
+  assert.equal(vizin.updateLocation(bia, at(20).lat, at(20).lng, 10), false);
+  assert.equal(vizin.viewFor(ana).nearby, 0, 'ainda não aplicada');
+
+  clock.advance(2000);
+  assert.equal(vizin.applyPending(), true);
+  assert.equal(vizin.viewFor(ana).nearby, 1);
+  assert.equal(bia.pending, null);
+  assert.equal(vizin.applyPending(), false, 'nada mais pendente');
+});
+
 test('reentrar com o token mantém identidade e troca o nome', () => {
   const { vizin, person } = setup();
   const ana = person('Ana');

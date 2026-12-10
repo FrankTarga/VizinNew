@@ -89,6 +89,10 @@ test('fluxo completo pelo WebSocket, sem vazar coordenadas', async (t) => {
   const removed = await ana.next((d) => d.t === 'remove');
   assert.deepEqual(removed.ids, [add.messages[0].id]);
 
+  // Heartbeat: o servidor responde ping.
+  await ana.send({ t: 'ping' });
+  await ana.next((d) => d.t === 'pong');
+
   // Erros chegam como mensagem amigável.
   await ana.send({ t: 'msg', text: '   ' });
   const err = await ana.next((d) => d.t === 'error');

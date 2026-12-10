@@ -3,8 +3,9 @@
 //
 // Protocolo (JSON):
 //   cliente → servidor
-//     { t: 'hello', token?, name, lat, lng }   entra (ou volta) no chat
-//     { t: 'loc', lat, lng }                   nova posição
+//     { t: 'hello', token?, name, lat, lng, acc? }   entra (ou volta) no chat
+//     { t: 'loc', lat, lng, acc? }             nova posição (acc = precisão em m)
+//     { t: 'ping' }                            responde { t: 'pong' }
 //     { t: 'msg', text }                       envia mensagem
 //     { t: 'block', id } / { t: 'report', id } id público do autor
 //   servidor → cliente
@@ -99,7 +100,7 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
   function handle(s, d) {
     if (d.t === 'hello') {
       if (s.user) return;
-      const user = vizin.join({ token: d.token, name: d.name, lat: d.lat, lng: d.lng });
+      const user = vizin.join({ token: d.token, name: d.name, lat: d.lat, lng: d.lng, acc: d.acc });
       vizin.connect(user);
       s.user = user;
       sessions.add(s);
@@ -107,10 +108,14 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
       pushAll();
       return;
     }
+    if (d.t === 'ping') {
+      send(s.ws, { t: 'pong' }); // o cliente usa para saber se a conexão está viva
+      return;
+    }
     if (!s.user) throw new VizinError('Sessão não iniciada.');
     switch (d.t) {
       case 'loc':
-        if (vizin.updateLocation(s.user, d.lat, d.lng)) pushAll();
+        if (vizin.updateLocation(s.user, d.lat, d.lng, d.acc)) pushAll();
         break;
       case 'msg':
         vizin.postMessage(s.user, d.text);
@@ -173,6 +178,7 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
       }
     }
     vizin.touchConnected();
+    vizin.applyPending();
     vizin.sweep();
     pushAll();
   }, tickMs);

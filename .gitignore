@@ -1,5 +1,6 @@
 node_modules/
-.claude/
+.claude/*
+!.claude/agents/
 .env
 *.log
 .DS_Store

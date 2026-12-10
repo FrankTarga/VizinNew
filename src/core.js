@@ -14,6 +14,9 @@ const DEFAULTS = {
   maxMessageLength: 280,
   minMessageIntervalMs: 700,
   minLocationIntervalMs: 2000,
+  // GPS dentro de casa erra muito. A precisão informada vira uma "folga"
+  // que aproxima as pessoas, limitada a este valor por pessoa.
+  maxSlackMeters: 100,
 };
 
 class VizinError extends Error {}
@@ -60,15 +63,29 @@ class Vizin {
     return this.cfg.radiusTiers[0];
   }
 
-  join({ token, name, lat, lng } = {}) {
+  /** Precisão do GPS (metros) → folga usada no cálculo de distância. */
+  slackFor(accuracy) {
+    if (typeof accuracy !== 'number' || !Number.isFinite(accuracy) || accuracy < 0) return 0;
+    return Math.min(accuracy, this.cfg.maxSlackMeters);
+  }
+
+  /** Distância descontando a imprecisão dos dois lados. */
+  gap(a, b) {
+    return Math.max(0, distanceMeters(a, b) - a.slack - b.slack);
+  }
+
+  join({ token, name, lat, lng, acc } = {}) {
     const cleanName = cleanText(name, this.cfg.maxNameLength);
     if (!cleanName) throw new VizinError('Escolha um nome.');
     if (!validCoords(lat, lng)) throw new VizinError('Localização inválida.');
     const now = this.now();
+    const slack = this.slackFor(acc);
 
     let user = typeof token === 'string' ? this.users.get(token) : undefined;
     if (user) {
-      Object.assign(user, { name: cleanName, lat, lng, lastSeen: now, lastLocationAt: now });
+      Object.assign(user, {
+        name: cleanName, lat, lng, slack, pending: null, lastSeen: now, lastLocationAt: now,
+      });
       return user;
     }
     user = {
@@ -77,6 +94,8 @@ class Vizin {
       name: cleanName,
       lat,
       lng,
+      slack,
+      pending: null, // posição que chegou cedo demais e espera a vez
       lastSeen: now,
       lastLocationAt: now,
       lastMessageAt: 0,
@@ -107,13 +126,33 @@ class Vizin {
     }
   }
 
-  /** Retorna true se a posição foi aceita (há um limite de frequência). */
-  updateLocation(user, lat, lng) {
+  /**
+   * Retorna true se a posição foi aplicada agora. Se chegou cedo demais
+   * (limite de frequência), fica guardada e é aplicada por applyPending():
+   * a última posição nunca se perde.
+   */
+  updateLocation(user, lat, lng, acc) {
     if (!validCoords(lat, lng)) throw new VizinError('Localização inválida.');
+    const next = { lat, lng, slack: this.slackFor(acc) };
     const now = this.now();
-    if (now - user.lastLocationAt < this.cfg.minLocationIntervalMs) return false;
-    Object.assign(user, { lat, lng, lastLocationAt: now, lastSeen: now });
+    if (now - user.lastLocationAt < this.cfg.minLocationIntervalMs) {
+      user.pending = next;
+      return false;
+    }
+    Object.assign(user, next, { pending: null, lastLocationAt: now, lastSeen: now });
     return true;
+  }
+
+  /** Aplica posições que estavam esperando. Retorna true se alguma mudou. */
+  applyPending() {
+    let changed = false;
+    for (const user of this.users.values()) {
+      if (user.pending && this.now() - user.lastLocationAt >= this.cfg.minLocationIntervalMs) {
+        const { lat, lng, slack } = user.pending;
+        changed = this.updateLocation(user, lat, lng, slack) || changed;
+      }
+    }
+    return changed;
   }
 
   postMessage(user, text) {
@@ -132,6 +171,7 @@ class Vizin {
       text: clean,
       lat: user.lat,
       lng: user.lng,
+      slack: user.slack, // a imprecisão do autor viaja junto com a mensagem
       createdAt: now,
     };
     this.messages.set(msg.id, msg);
@@ -170,11 +210,11 @@ class Vizin {
     let nearest = Infinity;
     for (const other of this.users.values()) {
       if (other === user || other.lastSeen < since || user.blocked.has(other.id)) continue;
-      nearest = Math.min(nearest, distanceMeters(user, other));
+      nearest = Math.min(nearest, this.gap(user, other));
     }
     for (const msg of this.messages.values()) {
       if (msg.createdAt < since || msg.author === user || !this.canSee(user, msg)) continue;
-      nearest = Math.min(nearest, distanceMeters(user, msg));
+      nearest = Math.min(nearest, this.gap(user, msg));
     }
     const tiers = this.cfg.radiusTiers;
     return tiers.find((tier) => nearest <= tier) ?? tiers[tiers.length - 1];
@@ -186,13 +226,13 @@ class Vizin {
     let nearby = 0;
     for (const other of this.users.values()) {
       if (other === user || other.connections === 0 || user.blocked.has(other.id)) continue;
-      if (distanceMeters(user, other) <= radius) nearby += 1;
+      if (this.gap(user, other) <= radius) nearby += 1;
     }
     const expiresBefore = this.now() - this.cfg.messageTtlMs;
     const messages = [];
     for (const msg of this.messages.values()) {
       if (msg.createdAt <= expiresBefore || !this.canSee(user, msg)) continue;
-      if (distanceMeters(user, msg) <= radius) messages.push(msg);
+      if (this.gap(user, msg) <= radius) messages.push(msg);
     }
     return { radius, baseRadius: this.baseRadius, nearby, messages };
   }

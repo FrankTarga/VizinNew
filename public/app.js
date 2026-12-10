@@ -11,7 +11,7 @@
 
   const els = {
     join: $('join'), joinForm: $('join-form'), name: $('name'), joinBtn: $('join-btn'), joinError: $('join-error'),
-    chat: $('chat'), presence: $('presence'), radius: $('radius'), banner: $('banner'), status: $('status'),
+    chat: $('chat'), presence: $('presence'), radius: $('radius'), banner: $('banner'), status: $('status'), gps: $('gps'),
     feed: $('feed'), empty: $('empty'), list: $('messages'), composer: $('composer'), text: $('text'),
     devbar: $('devbar'), sheet: $('sheet'), sheetTitle: $('sheet-title'), toast: $('toast'),
   };
@@ -21,7 +21,9 @@
     ws: null,
     welcomed: false,
     retry: 0,
-    pos: null,
+    reconnectTimer: null,
+    lastRecv: 0, // quando chegou a última mensagem do servidor
+    pos: null, // { lat, lng, acc }
     lastSentPos: null,
     lastLocAt: 0,
     locTimer: null,
@@ -73,49 +75,91 @@
     return 'Não consegui achar sua localização. Tente de novo.';
   }
 
+  const GOOD_ACCURACY = 100; // metros
+  const FIRST_FIX_WAIT_MS = 8000;
+
+  function renderGps() {
+    const acc = state.pos && state.pos.acc;
+    const bad = typeof acc === 'number' && acc > GOOD_ACCURACY;
+    els.gps.hidden = !bad;
+    if (bad) {
+      els.gps.textContent = `GPS impreciso (±${fmtRadius(Math.round(acc))}). Perto de uma janela ou ao ar livre ele melhora.`;
+    }
+  }
+
+  // Vale reenviar se a pessoa andou ou se o GPS ficou bem mais preciso.
+  function worthSending(pos, sent) {
+    if (!sent) return true;
+    if (distance(pos, sent) > 10) return true;
+    return sent.acc - pos.acc > 20;
+  }
+
+  /**
+   * Começa a acompanhar o GPS. A primeira leitura costuma ser grosseira,
+   * então espera até ~8 s por uma com precisão boa antes de entrar.
+   */
   function startLocation() {
     if (DEV) {
       state.pos = {
         lat: parseFloat(params.get('lat')) || -23.5503,
         lng: parseFloat(params.get('lng')) || -46.6339,
+        acc: parseFloat(params.get('acc')) || 10,
       };
       els.devbar.hidden = false;
+      renderGps();
       return Promise.resolve();
     }
     if (!('geolocation' in navigator)) {
       return Promise.reject(new Error('Este navegador não informa localização.'));
     }
     return new Promise((resolve, reject) => {
-      let first = true;
+      let settled = false;
+      let timedOut = false;
+      const settle = () => {
+        if (settled || !state.pos) return;
+        settled = true;
+        clearTimeout(waitTimer);
+        resolve();
+      };
+      // Sem leitura boa no prazo, segue com a melhor que tiver (ou com a próxima que chegar).
+      const waitTimer = setTimeout(() => {
+        timedOut = true;
+        settle();
+      }, FIRST_FIX_WAIT_MS);
+
       navigator.geolocation.watchPosition(
         (p) => {
-          state.pos = { lat: p.coords.latitude, lng: p.coords.longitude };
-          if (first) {
-            first = false;
-            resolve();
-          } else if (!state.lastSentPos || distance(state.pos, state.lastSentPos) > 10) {
+          const next = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy };
+          // Antes de entrar, nunca troca uma leitura por outra pior.
+          if (!settled && state.pos && next.acc > state.pos.acc) return;
+          state.pos = next;
+          renderGps();
+          if (!settled) {
+            if (next.acc <= GOOD_ACCURACY || timedOut) settle();
+          } else if (worthSending(state.pos, state.lastSentPos)) {
             queueLocation();
           }
         },
         (err) => {
-          if (first) {
-            first = false;
+          if (!settled && !state.pos) {
+            settled = true;
+            clearTimeout(waitTimer);
             reject(new Error(locationError(err)));
           }
         },
-        { enableHighAccuracy: true, maximumAge: 10_000, timeout: 20_000 },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 20_000 },
       );
     });
   }
 
-  // O servidor aceita no máximo uma posição a cada 2 s; espaçamos os envios.
+  // O servidor aplica no máximo uma posição a cada 2 s (as demais esperam a vez).
   function queueLocation() {
     if (state.locTimer) return;
     const wait = Math.max(0, state.lastLocAt + 2500 - Date.now());
     state.locTimer = setTimeout(() => {
       state.locTimer = null;
       if (!state.welcomed || !state.pos) return;
-      send({ t: 'loc', lat: state.pos.lat, lng: state.pos.lng });
+      send({ t: 'loc', lat: state.pos.lat, lng: state.pos.lng, acc: state.pos.acc });
       state.lastSentPos = state.pos;
       state.lastLocAt = Date.now();
     }, wait);
@@ -126,7 +170,7 @@
     const dLat = step / 111_320;
     const dLng = step / (111_320 * Math.cos((state.pos.lat * Math.PI) / 180));
     const delta = { n: [dLat, 0], s: [-dLat, 0], e: [0, dLng], w: [0, -dLng], far: [dLat, 0] }[dir];
-    state.pos = { lat: state.pos.lat + delta[0], lng: state.pos.lng + delta[1] };
+    state.pos = { ...state.pos, lat: state.pos.lat + delta[0], lng: state.pos.lng + delta[1] };
     queueLocation();
   }
 
@@ -137,19 +181,25 @@
   }
 
   function connect() {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     state.ws = ws;
+    state.lastRecv = Date.now();
     ws.onopen = () => {
+      state.lastRecv = Date.now();
       send({
         t: 'hello',
         token: store.getItem('vizin.token') || undefined,
         name: state.name,
         lat: state.pos.lat,
         lng: state.pos.lng,
+        acc: state.pos.acc,
       });
     };
     ws.onmessage = (e) => {
+      state.lastRecv = Date.now(); // qualquer coisa do servidor prova que a conexão vive
       let data;
       try {
         data = JSON.parse(e.data);
@@ -159,12 +209,50 @@
       onServer(data);
     };
     ws.onclose = () => {
-      if (state.ws !== ws) return;
+      if (state.ws !== ws) return; // conexão já substituída
       state.welcomed = false;
       els.status.hidden = false;
       const delay = Math.min(15_000, 1000 * 2 ** state.retry++);
-      setTimeout(connect, delay);
+      state.reconnectTimer = setTimeout(connect, delay);
     };
+  }
+
+  /** Descarta a conexão atual (mesmo que pareça aberta) e abre outra já. */
+  function reconnectNow() {
+    if (!state.joined) return;
+    const old = state.ws;
+    state.ws = null; // antes do close(), para o onclose antigo não agendar outra
+    state.welcomed = false;
+    els.status.hidden = false;
+    if (old) {
+      try {
+        old.close();
+      } catch {}
+    }
+    state.retry = 0;
+    connect();
+  }
+
+  /**
+   * No celular, depois de bloquear a tela, a conexão pode morrer sem avisar.
+   * Manda um ping; se nada voltar em 5 s, reconecta.
+   */
+  function checkConnection() {
+    if (!state.joined) return;
+    const ws = state.ws;
+    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+      if (!state.reconnectTimer) reconnectNow();
+      return;
+    }
+    if (ws.readyState === WebSocket.CONNECTING) {
+      if (Date.now() - state.lastRecv > 15_000) reconnectNow();
+      return;
+    }
+    const sentAt = Date.now();
+    send({ t: 'ping' });
+    setTimeout(() => {
+      if (state.ws === ws && state.lastRecv < sentAt) reconnectNow();
+    }, 5000);
   }
 
   function onServer(data) {
@@ -207,6 +295,9 @@
   function showJoin(error) {
     const ws = state.ws;
     state.ws = null;
+    state.joined = false;
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
     if (ws) ws.close();
     els.chat.hidden = true;
     els.join.hidden = false;
@@ -306,6 +397,7 @@
     }
     els.join.hidden = true;
     els.chat.hidden = false;
+    state.joined = true;
     connect();
     els.text.focus();
   });
@@ -358,6 +450,12 @@
 
   els.name.value = store.getItem('vizin.name') || '';
   setInterval(refreshTimes, 30_000);
+  setInterval(checkConnection, 20_000);
+  // Voltou para o app ou a internet voltou: confere a conexão na hora.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkConnection();
+  });
+  window.addEventListener('online', checkConnection);
 
   if ('serviceWorker' in navigator && !DEV) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
