@@ -335,9 +335,8 @@ test('reenvio com o mesmo cid não duplica; cid fica só para o autor', () => {
   vizin.postMessage(ana, 'oi', 'cid-2');
   assert.equal(vizin.messages.size, 2, 'cid diferente é mensagem nova');
 
-  const { messageDto } = require('../src/core');
-  assert.equal(messageDto(first, ana).cid, 'cid-1');
-  assert.equal('cid' in messageDto(first, bia), false);
+  assert.equal(vizin.dtoFor(first, ana).cid, 'cid-1');
+  assert.equal('cid' in vizin.dtoFor(first, bia), false);
 });
 
 test('rápido demais devolve erro com retry, para o app tentar de novo', () => {
@@ -419,6 +418,83 @@ test('teste temporário: "1 km" alcança 4 km, mas a tela continua dizendo 1 km'
   // Faixas menores seguem iguais.
   assert.equal(vizin.reach(100), 100);
   assert.equal(vizin.reach(500), 500);
+});
+
+// ---------- conversa: avatar, resposta, reações, digitando ----------
+
+test('avatar: só da lista; vai junto com a mensagem', () => {
+  const { vizin, person } = setup();
+  const ana = vizin.join({ name: 'Ana', ...at(), avatar: '🦊' });
+  const bia = vizin.join({ name: 'Bia', ...at(10), avatar: '<script>' });
+  vizin.connect(ana);
+  vizin.connect(bia);
+  assert.equal(ana.avatar, '🦊');
+  assert.equal(bia.avatar, '', 'fora da lista vira vazio');
+  const msg = vizin.postMessage(ana, 'oi');
+  assert.equal(vizin.dtoFor(msg, bia).avatar, '🦊');
+  // Reentrar sem avatar mantém o anterior.
+  vizin.join({ token: ana.token, name: 'Ana', ...at() });
+  assert.equal(ana.avatar, '🦊');
+  assert.ok(person);
+});
+
+test('resposta cita a original; citação de bloqueado não revela o texto', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 20);
+  const caio = person('Caio', 30);
+  const original = vizin.postMessage(bia, 'alguém viu meu gato?');
+  clock.advance(1000);
+  const reply = vizin.postMessage(ana, 'vi sim, tá no muro', null, original.id);
+  assert.deepEqual(vizin.dtoFor(reply, caio).reply, {
+    id: original.id, name: 'Bia', text: 'alguém viu meu gato?',
+  });
+
+  vizin.block(caio, bia.id);
+  assert.deepEqual(vizin.dtoFor(reply, caio).reply, { id: original.id, name: null, text: null });
+
+  // Citação de mensagem inexistente: vira mensagem normal.
+  clock.advance(1000);
+  const plain = vizin.postMessage(ana, 'oi', null, 'nao-existe');
+  assert.equal('reply' in vizin.dtoFor(plain, bia), false);
+});
+
+test('reações: liga/desliga, conta por pessoa, só em mensagem recebida', () => {
+  const { vizin, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 20);
+  const longe = person('Longe', 5000);
+  const msg = vizin.postMessage(ana, 'bom dia');
+  vizin.viewFor(bia); // Bia recebe a mensagem
+
+  assert.equal(vizin.react(bia, msg.id, '👍'), true);
+  assert.equal(vizin.react(ana, msg.id, '👍'), true); // o autor também pode
+  assert.deepEqual(vizin.dtoFor(msg, bia).reactions, [{ emoji: '👍', count: 2, mine: true }]);
+
+  vizin.react(bia, msg.id, '👍'); // desliga
+  assert.deepEqual(vizin.dtoFor(msg, bia).reactions, [{ emoji: '👍', count: 1, mine: false }]);
+
+  assert.equal(vizin.react(longe, msg.id, '❤️'), false, 'quem nunca recebeu não reage');
+  assert.throws(() => vizin.react(bia, msg.id, '💩'), VizinError);
+});
+
+test('digitando: aparece para quem está na conversa e some ao enviar ou depois de 6 s', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 20);
+  const longe = person('Longe', 5000);
+
+  vizin.typing(bia);
+  assert.deepEqual(vizin.viewFor(ana).typing, ['Bia']);
+  assert.deepEqual(vizin.viewFor(longe).typing, [], 'fora da conversa não vê');
+  assert.deepEqual(vizin.viewFor(bia).typing, [], 'não mostra a si mesmo');
+
+  vizin.postMessage(bia, 'pronto');
+  assert.deepEqual(vizin.viewFor(ana).typing, []);
+
+  vizin.typing(bia);
+  clock.advance(6500);
+  assert.deepEqual(vizin.viewFor(ana).typing, []);
 });
 
 test('reentrar com o token mantém identidade e troca o nome', () => {

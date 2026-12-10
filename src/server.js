@@ -3,10 +3,12 @@
 //
 // Protocolo (JSON):
 //   cliente → servidor
-//     { t: 'hello', token?, name, lat, lng, acc?, radius? }   entra (ou volta) no chat
+//     { t: 'hello', token?, name, lat, lng, acc?, radius?, avatar? }   entra (ou volta) no chat
+//     { t: 'react', id, emoji }                liga/desliga uma reação
+//     { t: 'typing' }                          "estou digitando" (o app repete a cada ~2,5 s)
 //     { t: 'loc', lat, lng, acc? }             nova posição (acc = precisão em m)
 //     { t: 'radius', value }                   alcance: 'auto' | 100 | 500 | 1000
-//     { t: 'msg', text, cid? }                 cid = id do envio; reenvio não duplica
+//     { t: 'msg', text, cid?, replyTo? }       cid = id do envio; replyTo = id da mensagem citada
 //     { t: 'ping' }                            responde { t: 'pong' }
 //     { t: 'msg', text }                       envia mensagem
 //     { t: 'block', id } / { t: 'report', id } id público do autor
@@ -15,6 +17,8 @@
 //     { t: 'meta', radius, baseRadius, mode, nearby, tiers: [{ radius, nearby }],
 //       outOfReach: { mine, theirs } }   vizins fora da conversa por escolha de alcance
 //     { t: 'add', messages: [...] } / { t: 'remove', ids: [...] }
+//     { t: 'update', messages: [...] }         mensagem que mudou (ex.: reações)
+//     meta também traz typing: [nomes]         quem está digitando na sua conversa
 //     { t: 'ack', cid }                        mensagem recebida e publicada
 //     { t: 'error', message, cid? }
 // Coordenadas só entram; nunca saem.
@@ -23,7 +27,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { WebSocketServer } = require('ws');
-const { Vizin, VizinError, messageDto } = require('./core');
+const { Vizin, VizinError } = require('./core');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const TYPES = {
@@ -91,18 +95,31 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
       nearby: view.nearby,
       tiers: view.tiers,
       outOfReach: view.outOfReach,
+      typing: view.typing,
     };
     const metaKey = JSON.stringify(meta);
     if (metaKey !== s.meta) {
       s.meta = metaKey;
       send(s.ws, meta);
     }
-    const visible = new Set(view.messages.map((m) => m.id));
-    const removed = [...s.sent].filter((id) => !visible.has(id));
-    const added = view.messages.filter((m) => !s.sent.has(m.id));
+    // s.sent guarda, por mensagem, o JSON que esta sessão já recebeu: mensagem nova vai
+    // em 'add', mensagem que mudou (reações, citação escondida) vai em 'update'.
+    const next = new Map();
+    const added = [];
+    const updated = [];
+    for (const msg of view.messages) {
+      const dto = vizin.dtoFor(msg, s.user);
+      const json = JSON.stringify(dto);
+      next.set(msg.id, json);
+      const before = s.sent.get(msg.id);
+      if (before === undefined) added.push(dto);
+      else if (before !== json) updated.push(dto);
+    }
+    const removed = [...s.sent.keys()].filter((id) => !next.has(id));
     if (removed.length) send(s.ws, { t: 'remove', ids: removed });
-    if (added.length) send(s.ws, { t: 'add', messages: added.map((m) => messageDto(m, s.user)) });
-    s.sent = visible;
+    if (added.length) send(s.ws, { t: 'add', messages: added });
+    if (updated.length) send(s.ws, { t: 'update', messages: updated });
+    s.sent = next;
   }
 
   const pushAll = () => {
@@ -113,7 +130,9 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
   function handle(s, d) {
     if (d.t === 'hello') {
       if (s.user) return;
-      const user = vizin.join({ token: d.token, name: d.name, lat: d.lat, lng: d.lng, acc: d.acc });
+      const user = vizin.join({
+        token: d.token, name: d.name, lat: d.lat, lng: d.lng, acc: d.acc, avatar: d.avatar,
+      });
       try {
         vizin.setRadius(user, d.radius); // escolha salva no aparelho; inválida → automático
       } catch {
@@ -136,7 +155,7 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
         if (vizin.updateLocation(s.user, d.lat, d.lng, d.acc)) pushAll();
         break;
       case 'msg':
-        vizin.postMessage(s.user, d.text, d.cid); // reenvio com o mesmo cid não duplica
+        vizin.postMessage(s.user, d.text, d.cid, d.replyTo); // reenvio com o mesmo cid não duplica
         pushAll();
         // Confirma depois do 'add': o app troca o "enviando…" pela mensagem real.
         if (typeof d.cid === 'string') send(s.ws, { t: 'ack', cid: d.cid });
@@ -145,6 +164,15 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
         vizin.setRadius(s.user, d.value);
         pushAll();
         break;
+      case 'react':
+        if (vizin.react(s.user, d.id, d.emoji)) pushAll();
+        break;
+      case 'typing': {
+        const wasTyping = vizin.isTyping(s.user);
+        vizin.typing(s.user);
+        if (!wasTyping) pushAll(); // só avisa os outros quando começa a digitar
+        break;
+      }
       case 'block':
         vizin.block(s.user, d.id);
         pushAll();
@@ -159,7 +187,7 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
   }
 
   wss.on('connection', (ws) => {
-    const s = { ws, user: null, sent: new Set(), meta: '' };
+    const s = { ws, user: null, sent: new Map(), meta: '' };
     ws.isAlive = true;
     ws.on('pong', () => {
       ws.isAlive = true;

@@ -15,15 +15,28 @@
     feed: $('feed'), empty: $('empty'), list: $('messages'), composer: $('composer'), text: $('text'),
     devbar: $('devbar'), sheet: $('sheet'), sheetTitle: $('sheet-title'), toast: $('toast'),
     radiusMode: $('radius-mode'), radiusValue: $('radius-value'), range: $('range'),
-    reachHint: $('reach-hint'),
+    reachHint: $('reach-hint'), avatarPick: $('avatar-pick'), typing: $('typing'),
+    replybar: $('replybar'), replybarName: $('replybar-name'), replybarQuote: $('replybar-quote'),
+    sheetReact: $('sheet-react'), sheetReply: $('sheet-reply'), sheetBlock: $('sheet-block'), sheetReport: $('sheet-report'),
   };
 
   // Alcance escolhido: 'auto' ou '100' | '500' | '1000' (guardado no aparelho).
   const RADIUS_CHOICES = ['auto', '100', '500', '1000'];
   const savedRadius = store.getItem('vizin.radius');
 
+  // Mesmas listas do servidor (src/core.js).
+  const AVATARS = ['🦊', '🐼', '🐸', '🐙', '🦄', '🐝', '🐢', '🦉', '🐳', '🌵', '🍕', '⚡', '🌻', '🎸', '👾', '🚀'];
+  const REACTIONS = ['👍', '😂', '❤️', '😮'];
+  const savedAvatar = store.getItem('vizin.avatar');
+  const APP_TITLE = document.title;
+
   const state = {
     name: '',
+    avatar: AVATARS.includes(savedAvatar) ? savedAvatar : AVATARS[Math.floor(Math.random() * AVATARS.length)],
+    replyTo: null, // { id, name, text } da mensagem que estou respondendo
+    lastTypingSent: 0,
+    knownIds: new Set(), // mensagens que já passaram por aqui (não contam de novo como não lidas)
+    unread: 0,
     radiusPref: RADIUS_CHOICES.includes(savedRadius) ? savedRadius : 'auto',
     meta: null, // último { radius, baseRadius, mode, nearby, tiers } do servidor
     ws: null,
@@ -216,7 +229,7 @@
     }
     item.inflightAt = Date.now();
     state.lastMsgSentAt = item.inflightAt;
-    send({ t: 'msg', text: item.text, cid: item.cid });
+    send({ t: 'msg', text: item.text, cid: item.cid, replyTo: item.replyTo ? item.replyTo.id : undefined });
     // Sem confirmação no prazo: confere a conexão (se estiver morta, reconecta e reenvia).
     setTimeout(() => {
       if (state.outbox.includes(item) && item.inflightAt) {
@@ -270,6 +283,7 @@
         lng: state.pos.lng,
         acc: state.pos.acc,
         radius: radiusValue(state.radiusPref),
+        avatar: state.avatar,
       });
     };
     ws.onmessage = (e) => {
@@ -346,14 +360,24 @@
         break;
       case 'meta':
         renderMeta(data);
+        renderTyping(data.typing);
         break;
       case 'add':
         for (const m of data.messages) {
           state.messages.set(m.id, m);
           if (m.cid) state.outbox = state.outbox.filter((i) => i.cid !== m.cid);
+          // Nova de verdade (não é reenvio depois de reconectar) e chegou com o app em segundo plano.
+          if (!m.mine && !state.knownIds.has(m.id) && document.visibilityState !== 'visible') state.unread += 1;
+          state.knownIds.add(m.id);
         }
+        renderUnread();
         render(data.messages.some((m) => m.mine));
         flushOutbox(); // a confirmada saiu da fila: manda a próxima
+        break;
+      case 'update':
+        for (const m of data.messages) if (state.messages.has(m.id)) state.messages.set(m.id, m);
+        render();
+        if (state.sheetTarget) renderSheet(); // reações mudaram com o menu aberto
         break;
       case 'ack':
         confirmSent(data.cid);
@@ -494,25 +518,35 @@
     for (const m of list) {
       const li = document.createElement('li');
       li.className = 'msg' + (m.mine ? ' mine' : '');
+      li.dataset.id = m.id;
       const firstOfGroup = !prev || prev.authorId !== m.authorId;
       if (firstOfGroup) li.classList.add('first');
 
       if (firstOfGroup && !m.mine) {
+        const who = document.createElement('span');
+        who.className = 'who';
+        who.style.setProperty('--hue', hueOf(m.authorId));
+        if (m.avatar) {
+          const avatar = document.createElement('span');
+          avatar.className = 'avatar';
+          avatar.setAttribute('aria-hidden', 'true');
+          avatar.textContent = m.avatar;
+          who.append(avatar);
+        }
         const name = document.createElement('span');
         name.className = 'name';
-        name.style.setProperty('--hue', hueOf(m.authorId));
         name.textContent = m.name;
-        li.append(name);
+        who.append(name);
+        li.append(who);
       }
 
-      const bubble = document.createElement(m.mine ? 'div' : 'button');
+      // Toda mensagem abre o menu (reagir, responder; nas dos outros também bloquear/denunciar).
+      const bubble = document.createElement('button');
+      bubble.type = 'button';
       bubble.className = 'bubble';
-      if (!m.mine) {
-        bubble.type = 'button';
-        bubble.dataset.author = m.authorId;
-        bubble.dataset.name = m.name;
-        bubble.setAttribute('aria-label', `${m.name}: ${m.text}. Toque para opções.`);
-      }
+      bubble.dataset.id = m.id;
+      bubble.setAttribute('aria-label', `${m.mine ? 'Você' : m.name}: ${m.text}. Toque para reagir ou responder.`);
+      if (m.reply) bubble.append(quoteEl(m.reply));
       const text = document.createElement('span');
       text.textContent = m.text;
       const time = document.createElement('time');
@@ -521,6 +555,24 @@
       time.textContent = fmtTime(m.at);
       bubble.append(text, time);
       li.append(bubble);
+
+      if (m.reactions && m.reactions.length) {
+        const row = document.createElement('div');
+        row.className = 'reactions';
+        for (const r of m.reactions) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'chip';
+          chip.dataset.id = m.id;
+          chip.dataset.emoji = r.emoji;
+          chip.setAttribute('aria-pressed', String(r.mine));
+          chip.setAttribute('aria-label', `${r.emoji} ${r.count}${r.mine ? ', inclusive você' : ''}`);
+          chip.textContent = `${r.emoji} ${r.count}`;
+          row.append(chip);
+        }
+        li.append(row);
+      }
+
       frag.append(li);
       prev = m;
     }
@@ -532,6 +584,7 @@
       if (!prev || !prev.mine) li.classList.add('first');
       const bubble = document.createElement('div');
       bubble.className = 'bubble';
+      if (item.replyTo) bubble.append(quoteEl(item.replyTo));
       const text = document.createElement('span');
       text.textContent = item.text;
       const status = document.createElement('time');
@@ -547,21 +600,122 @@
     if (forceScroll || nearBottom) feed.scrollTop = feed.scrollHeight;
   }
 
+  /** Citação mostrada dentro de uma resposta (ou na barra "Respondendo a…"). */
+  function quoteEl(reply) {
+    const q = document.createElement('span');
+    q.className = 'quote';
+    q.dataset.quote = reply.id;
+    if (!reply.name) {
+      q.classList.add('gone');
+      q.textContent = 'Mensagem indisponível';
+      return q;
+    }
+    const original = state.messages.get(reply.id);
+    if (original) q.style.setProperty('--qhue', hueOf(original.authorId));
+    const name = document.createElement('b');
+    name.textContent = reply.name;
+    const text = document.createElement('span');
+    text.textContent = reply.text;
+    q.append(name, text);
+    return q;
+  }
+
+  /** Toca na citação: rola até a mensagem original e pisca, se ela ainda estiver na tela. */
+  function jumpTo(id) {
+    const li = els.list.querySelector(`li[data-id="${CSS.escape(id)}"]`);
+    if (!li) {
+      toast('A mensagem original não está mais aqui.');
+      return;
+    }
+    li.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    li.classList.add('flash');
+    setTimeout(() => li.classList.remove('flash'), 1200);
+  }
+
+  function renderTyping(names) {
+    const list = Array.isArray(names) ? names.filter((n) => typeof n === 'string') : [];
+    els.typing.hidden = list.length === 0;
+    if (!list.length) return;
+    els.typing.textContent =
+      list.length === 1
+        ? `${list[0]} está digitando…`
+        : list.length === 2
+          ? `${list[0]} e ${list[1]} estão digitando…`
+          : `${list.length} vizins estão digitando…`;
+  }
+
+  /** Não lidas: no título da aba e no ícone do app instalado (quando o aparelho suporta). */
+  function renderUnread() {
+    const n = state.unread;
+    document.title = n > 0 ? `(${n}) ${APP_TITLE}` : APP_TITLE;
+    if ('setAppBadge' in navigator) {
+      (n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+    }
+  }
+
   function refreshTimes() {
     for (const t of els.list.querySelectorAll('time')) t.textContent = fmtTime(Number(t.dataset.at));
   }
 
   // ---------- ações ----------
 
-  function openSheet(authorId, name) {
-    state.sheetTarget = { authorId, name };
-    els.sheetTitle.textContent = name;
+  function openSheet(msgId) {
+    if (!state.messages.has(msgId)) return;
+    state.sheetTarget = msgId;
+    renderSheet();
     els.sheet.hidden = false;
+  }
+
+  function renderSheet() {
+    const m = state.messages.get(state.sheetTarget);
+    if (!m) {
+      closeSheet(); // a mensagem sumiu (expirou ou saiu do alcance) com o menu aberto
+      return;
+    }
+    els.sheetTitle.textContent = m.mine ? 'Sua mensagem' : m.name;
+    const mineReactions = new Set((m.reactions || []).filter((r) => r.mine).map((r) => r.emoji));
+    els.sheetReact.replaceChildren(
+      ...REACTIONS.map((emoji) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.emoji = emoji;
+        b.textContent = emoji;
+        b.setAttribute('aria-pressed', String(mineReactions.has(emoji)));
+        b.setAttribute('aria-label', `Reagir com ${emoji}`);
+        return b;
+      }),
+    );
+    // Não dá para bloquear nem denunciar a si mesmo.
+    els.sheetBlock.hidden = m.mine;
+    els.sheetReport.hidden = m.mine;
   }
 
   function closeSheet() {
     els.sheet.hidden = true;
     state.sheetTarget = null;
+  }
+
+  function react(msgId, emoji) {
+    if (!state.welcomed) {
+      toast('Sem conexão. Tente de novo em instantes.');
+      return;
+    }
+    send({ t: 'react', id: msgId, emoji });
+  }
+
+  function startReply(msgId) {
+    const m = state.messages.get(msgId);
+    if (!m) return;
+    state.replyTo = { id: m.id, name: m.mine ? 'você' : m.name, text: m.text.slice(0, 120) };
+    els.replybarName.textContent = `Respondendo a ${state.replyTo.name}`;
+    els.replybarQuote.textContent = state.replyTo.text;
+    els.replybar.hidden = false;
+    els.text.focus();
+  }
+
+  function cancelReply() {
+    state.replyTo = null;
+    els.replybar.hidden = true;
   }
 
   els.joinForm.addEventListener('submit', async (e) => {
@@ -591,29 +745,66 @@
     const text = els.text.value.trim();
     if (!text) return;
     // Entra na fila mesmo sem conexão: sai assim que reconectar.
-    state.outbox.push({ cid: newCid(), text, inflightAt: 0 });
+    state.outbox.push({ cid: newCid(), text, inflightAt: 0, replyTo: state.replyTo });
     els.text.value = '';
+    cancelReply();
+    state.lastTypingSent = 0;
     render(true);
     flushOutbox();
   });
 
+  // Avisa "estou digitando" no máximo a cada 2,5 s (o servidor mostra por 6 s).
+  els.text.addEventListener('input', () => {
+    if (!els.text.value.trim() || !state.welcomed) return;
+    if (Date.now() - state.lastTypingSent < 2500) return;
+    state.lastTypingSent = Date.now();
+    send({ t: 'typing' });
+  });
+
   els.list.addEventListener('click', (e) => {
+    const quote = e.target.closest('.quote');
+    if (quote && !quote.classList.contains('gone')) {
+      jumpTo(quote.dataset.quote);
+      return;
+    }
+    const chip = e.target.closest('.chip');
+    if (chip) {
+      react(chip.dataset.id, chip.dataset.emoji);
+      return;
+    }
     const bubble = e.target.closest('button.bubble');
-    if (bubble) openSheet(bubble.dataset.author, bubble.dataset.name);
+    if (bubble) openSheet(bubble.dataset.id);
   });
 
-  $('sheet-block').addEventListener('click', () => {
-    const t = state.sheetTarget;
-    send({ t: 'block', id: t.authorId });
+  els.sheetReact.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-emoji]');
+    if (!b || !state.sheetTarget) return;
+    react(state.sheetTarget, b.dataset.emoji);
     closeSheet();
-    toast(`${t.name} bloqueado. Você não verá mais as mensagens.`);
   });
 
-  $('sheet-report').addEventListener('click', () => {
-    const t = state.sheetTarget;
-    send({ t: 'report', id: t.authorId });
+  els.sheetReply.addEventListener('click', () => {
+    const id = state.sheetTarget;
     closeSheet();
-    toast(`Denúncia enviada. ${t.name} também foi bloqueado.`);
+    startReply(id);
+  });
+
+  $('replybar-cancel').addEventListener('click', cancelReply);
+
+  els.sheetBlock.addEventListener('click', () => {
+    const m = state.messages.get(state.sheetTarget);
+    closeSheet();
+    if (!m) return;
+    send({ t: 'block', id: m.authorId });
+    toast(`${m.name} bloqueado. Você não verá mais as mensagens.`);
+  });
+
+  els.sheetReport.addEventListener('click', () => {
+    const m = state.messages.get(state.sheetTarget);
+    closeSheet();
+    if (!m) return;
+    send({ t: 'report', id: m.authorId });
+    toast(`Denúncia enviada. ${m.name} também foi bloqueado.`);
   });
 
   $('sheet-cancel').addEventListener('click', closeSheet);
@@ -623,7 +814,8 @@
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (!els.sheet.hidden) closeSheet();
-    closeRange();
+    else if (!els.range.hidden) closeRange();
+    else if (!els.replybar.hidden) cancelReply();
   });
 
   els.radius.addEventListener('click', () => {
@@ -648,11 +840,52 @@
   // ---------- início ----------
 
   els.name.value = store.getItem('vizin.name') || '';
+
+  // Seletor de avatar na entrada (grupo de opções: setas mudam a escolha).
+  function renderAvatarPick() {
+    els.avatarPick.replaceChildren(
+      ...AVATARS.map((emoji) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = emoji;
+        b.dataset.avatar = emoji;
+        const selected = emoji === state.avatar;
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(selected));
+        b.setAttribute('aria-label', `Avatar ${emoji}`);
+        b.tabIndex = selected ? 0 : -1;
+        return b;
+      }),
+    );
+  }
+  function chooseAvatar(emoji, focus) {
+    if (!AVATARS.includes(emoji)) return;
+    state.avatar = emoji;
+    store.setItem('vizin.avatar', emoji);
+    renderAvatarPick();
+    if (focus) els.avatarPick.querySelector('[aria-checked="true"]').focus();
+  }
+  els.avatarPick.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-avatar]');
+    if (b) chooseAvatar(b.dataset.avatar, false);
+  });
+  els.avatarPick.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const i = AVATARS.indexOf(state.avatar);
+    chooseAvatar(AVATARS[(i + step + AVATARS.length) % AVATARS.length], true);
+  });
+  renderAvatarPick();
+
   setInterval(refreshTimes, 30_000);
   setInterval(checkConnection, 20_000);
-  // Voltou para o app ou a internet voltou: confere a conexão na hora.
+  // Voltou para o app ou a internet voltou: confere a conexão na hora e zera as não lidas.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') checkConnection();
+    if (document.visibilityState !== 'visible') return;
+    checkConnection();
+    state.unread = 0;
+    renderUnread();
   });
   window.addEventListener('online', checkConnection);
 

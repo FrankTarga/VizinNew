@@ -1,6 +1,6 @@
 // Guarda os arquivos do app para abrir rápido; sempre tenta a rede primeiro,
 // para que atualizações apareçam sem precisar limpar cache.
-const CACHE = 'vizin-v2';
+const CACHE = 'vizin-v3';
 const SHELL = ['/', '/index.html', '/app.js', '/style.css', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

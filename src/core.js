@@ -29,7 +29,16 @@ const DEFAULTS = {
   // TESTE TEMPORÁRIO: "1 km" alcança 4 km de verdade, sem mostrar isso a ninguém.
   // Para voltar ao normal, troque por {} (ou 1000: 1000).
   reachMeters: { 1000: 4000 },
+  // "Fulano está digitando…" vale por este tempo depois do último aviso do app.
+  typingWindowMs: 6000,
 };
+
+// Avatares que a pessoa pode escolher na entrada (o app mostra a mesma lista).
+const AVATARS = ['🦊', '🐼', '🐸', '🐙', '🦄', '🐝', '🐢', '🦉', '🐳', '🌵', '🍕', '⚡', '🌻', '🎸', '👾', '🚀'];
+// Reações possíveis numa mensagem.
+const REACTIONS = ['👍', '😂', '❤️', '😮'];
+// Tamanho máximo do trecho citado numa resposta.
+const QUOTE_LENGTH = 120;
 
 class VizinError extends Error {
   /** retry: true quando tentar de novo daqui a pouco resolve (ex.: rápido demais). */
@@ -92,18 +101,20 @@ class Vizin {
     return Math.max(0, distanceMeters(a, b) - a.slack - b.slack);
   }
 
-  join({ token, name, lat, lng, acc } = {}) {
+  join({ token, name, lat, lng, acc, avatar } = {}) {
     const cleanName = cleanText(name, this.cfg.maxNameLength);
     if (!cleanName) throw new VizinError('Escolha um nome.');
     if (!validCoords(lat, lng)) throw new VizinError('Localização inválida.');
     const now = this.now();
     const slack = this.slackFor(acc);
+    const cleanAvatar = AVATARS.includes(avatar) ? avatar : '';
 
     let user = typeof token === 'string' ? this.users.get(token) : undefined;
     if (user) {
       Object.assign(user, {
         name: cleanName, lat, lng, slack, pending: null, lastSeen: now, lastLocationAt: now,
       });
+      if (cleanAvatar) user.avatar = cleanAvatar;
       this.recordFix(user);
       return user;
     }
@@ -111,6 +122,8 @@ class Vizin {
       token: randomHex(24), // segredo do cliente
       id: randomHex(6), // identificador público, usado em bloquear/denunciar
       name: cleanName,
+      avatar: cleanAvatar,
+      typingAt: 0, // último aviso de "digitando" do app
       lat,
       lng,
       slack,
@@ -201,7 +214,7 @@ class Vizin {
    * se o mesmo cid chegar de novo (reenvio depois de reconectar), devolve a
    * mensagem já criada em vez de duplicar (ou null, se ela já expirou).
    */
-  postMessage(user, text, cid) {
+  postMessage(user, text, cid, replyToId) {
     const validCid = typeof cid === 'string' && cid.length > 0 && cid.length <= 64;
     if (validCid && user.cids.has(cid)) return this.messages.get(user.cids.get(cid)) ?? null;
 
@@ -213,13 +226,30 @@ class Vizin {
     }
     user.lastMessageAt = now;
     user.lastSeen = now;
+    user.typingAt = 0; // mandou: para de "digitar"
     const fix = this.sendingFix(user);
+
+    // Resposta: guarda uma cópia curta da mensagem citada (ela pode expirar antes).
+    let replyTo = null;
+    const original = typeof replyToId === 'string' ? this.messages.get(replyToId) : undefined;
+    if (original && this.canSee(user, original)) {
+      replyTo = {
+        id: original.id,
+        author: original.author,
+        name: original.authorName,
+        text: original.text.slice(0, QUOTE_LENGTH),
+      };
+    }
+
     const msg = {
       id: randomHex(8),
       cid: validCid ? cid : null,
       author: user,
       authorName: user.name,
+      authorAvatar: user.avatar,
       text: clean,
+      replyTo,
+      reactions: new Map(), // emoji -> Set de pessoas
       lat: fix.lat,
       lng: fix.lng,
       slack: fix.slack, // a imprecisão do autor viaja junto com a mensagem
@@ -250,6 +280,69 @@ class Vizin {
 
   isShadowbanned(user) {
     return user.reportedBy.size >= this.cfg.reportThreshold;
+  }
+
+  /**
+   * Liga/desliga uma reação. Só vale para mensagens que a pessoa já recebeu
+   * (ou escreveu). Retorna true se mudou algo.
+   */
+  react(user, msgId, emoji) {
+    if (!REACTIONS.includes(emoji)) throw new VizinError('Reação inválida.');
+    const msg = this.messages.get(msgId);
+    if (!msg || !this.canSee(user, msg)) return false;
+    if (msg.author !== user && !user.seen.has(msgId)) return false;
+    let set = msg.reactions.get(emoji);
+    if (!set) msg.reactions.set(emoji, (set = new Set()));
+    if (set.has(user)) set.delete(user);
+    else set.add(user);
+    if (set.size === 0) msg.reactions.delete(emoji);
+    return true;
+  }
+
+  /** O app avisa enquanto a pessoa digita. */
+  typing(user) {
+    user.typingAt = this.now();
+  }
+
+  isTyping(user) {
+    return user.typingAt > 0 && this.now() - user.typingAt <= this.cfg.typingWindowMs;
+  }
+
+  /** Formato que vai para o cliente: sem coordenadas, sem token. */
+  dtoFor(msg, viewer) {
+    const visibleAuthor = (author) =>
+      author === viewer || (!viewer.blocked.has(author.id) && !this.isShadowbanned(author));
+
+    const reactions = [];
+    for (const emoji of REACTIONS) {
+      const people = msg.reactions.get(emoji);
+      if (!people) continue;
+      // Reação de quem levou shadowban só aparece para a própria pessoa.
+      const counted = [...people].filter((p) => p === viewer || !this.isShadowbanned(p));
+      if (counted.length) reactions.push({ emoji, count: counted.length, mine: people.has(viewer) });
+    }
+
+    let reply;
+    if (msg.replyTo) {
+      // Citação de alguém bloqueado ou banido não revela o texto.
+      reply = visibleAuthor(msg.replyTo.author)
+        ? { id: msg.replyTo.id, name: msg.replyTo.name, text: msg.replyTo.text }
+        : { id: msg.replyTo.id, name: null, text: null };
+    }
+
+    return {
+      id: msg.id,
+      authorId: msg.author.id,
+      name: msg.authorName,
+      avatar: msg.authorAvatar || '',
+      text: msg.text,
+      at: msg.createdAt,
+      mine: msg.author === viewer,
+      // Só o autor recebe o cid: é o que o app usa para trocar "enviando…" pela mensagem.
+      ...(msg.author === viewer && msg.cid ? { cid: msg.cid } : {}),
+      ...(reply ? { reply } : {}),
+      reactions,
+    };
   }
 
   /** Visibilidade sem levar distância em conta. */
@@ -337,6 +430,7 @@ class Vizin {
     // Quem está perto o bastante para conversar, mas ficou de fora por uma escolha de alcance:
     // mine = a minha escolha é a menor; theirs = a da outra pessoa é a menor.
     const outOfReach = { mine: 0, theirs: 0 };
+    const typing = []; // nomes de quem está digitando na minha conversa
     for (const other of this.users.values()) {
       if (other === user || other.connections === 0 || user.blocked.has(other.id)) continue;
       const them = radii.get(other) ?? { radius: this.radiusFor(other), fixed: other.radiusPref !== null };
@@ -344,6 +438,7 @@ class Vizin {
       const pair = this.pairRadius(me, them);
       if (gap <= this.reach(pair)) {
         nearby += 1;
+        if (this.isTyping(other) && !this.isShadowbanned(other)) typing.push(other.name);
       } else if (gap <= this.reach(Math.max(me.radius, them.radius))) {
         const theyLimit = them.fixed && pair === them.radius && them.radius < me.radius;
         outOfReach[theyLimit ? 'theirs' : 'mine'] += 1;
@@ -375,7 +470,8 @@ class Vizin {
       }
     }
     const mode = me.fixed ? 'fixed' : 'auto';
-    return { radius: me.radius, baseRadius: this.baseRadius, mode, nearby, tiers, outOfReach, messages };
+    typing.sort();
+    return { radius: me.radius, baseRadius: this.baseRadius, mode, nearby, tiers, outOfReach, typing, messages };
   }
 
   /** Remove mensagens expiradas e usuários sumidos há muito tempo. */
@@ -397,18 +493,4 @@ class Vizin {
   }
 }
 
-/** Formato que vai para o cliente: sem coordenadas, sem token. */
-function messageDto(msg, viewer) {
-  return {
-    id: msg.id,
-    authorId: msg.author.id,
-    name: msg.authorName,
-    text: msg.text,
-    at: msg.createdAt,
-    mine: msg.author === viewer,
-    // Só o autor recebe o cid: é o que o app usa para trocar "enviando…" pela mensagem.
-    ...(msg.author === viewer && msg.cid ? { cid: msg.cid } : {}),
-  };
-}
-
-module.exports = { Vizin, VizinError, DEFAULTS, distanceMeters, messageDto };
+module.exports = { Vizin, VizinError, DEFAULTS, AVATARS, REACTIONS, distanceMeters };

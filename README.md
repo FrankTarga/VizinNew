@@ -53,6 +53,11 @@ e as mensagens antigas somem (estão só em memória). Para um app efêmero, iss
 | Precisão do GPS vira folga de até 150 m por pessoa; a mensagem usa a melhor leitura do último minuto | `gap`, `sendingFix` |
 | Envio confiável: cada mensagem tem um `cid`, fica como "enviando…" até o `ack`, é reenviada após reconectar e o servidor não duplica | `postMessage` + fila em [public/app.js](public/app.js) |
 | Bloquear; denunciar (também bloqueia); shadowban após 3 denúncias | `block`, `report`, `isShadowbanned` |
+| Avatar com emoji escolhido na entrada (lista fixa, validada no servidor) | `join`, `AVATARS` |
+| Tocar numa mensagem: reagir (👍😂❤️😮), responder com citação, bloquear/denunciar | `react`, `postMessage(…, replyTo)`, `dtoFor` |
+| Citação de alguém bloqueado ou banido aparece como "Mensagem indisponível" | `dtoFor` |
+| "Fulano está digitando…" só para quem está na mesma conversa | `typing`, `viewFor().typing` |
+| Contador de não lidas no título da aba e no ícone do app instalado | `renderUnread` em [public/app.js](public/app.js) |
 | Coordenadas só entram no servidor, nunca saem | `messageDto` + teste em [test/server.test.js](test/server.test.js) |
 
 O servidor ([src/server.js](src/server.js)) serve os arquivos de `public/` e fala WebSocket em `/ws`.

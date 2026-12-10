@@ -22,6 +22,8 @@
       <form id="join-form" class="join-form">
         <label for="name">Como quer ser chamado?</label>
         <input id="name" name="name" maxlength="24" autocomplete="nickname" placeholder="Seu apelido" required>
+        <span id="avatar-label" class="avatar-label">Escolha um avatar</span>
+        <div id="avatar-pick" class="avatar-pick" role="radiogroup" aria-labelledby="avatar-label"></div>
         <button id="join-btn" type="submit">Entrar</button>
       </form>
       <p id="join-error" class="join-error" role="alert"></p>
@@ -77,6 +79,15 @@
       <button type="button" data-move="far">+2 km</button>
     </div>
 
+    <div id="typing" class="typing" aria-live="polite" hidden></div>
+    <div id="replybar" class="replybar" hidden>
+      <div class="replybar-text">
+        <strong id="replybar-name"></strong>
+        <span id="replybar-quote"></span>
+      </div>
+      <button id="replybar-cancel" type="button" aria-label="Cancelar resposta">×</button>
+    </div>
+
     <form id="composer" class="composer">
       <input id="text" maxlength="280" placeholder="Fala com a vizinhança…" autocomplete="off" enterkeyhint="send" aria-label="Mensagem">
       <button type="submit" aria-label="Enviar">
@@ -88,6 +99,8 @@
   <div id="sheet" class="sheet" hidden>
     <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
       <p id="sheet-title" class="sheet-title"></p>
+      <div id="sheet-react" class="sheet-react" role="group" aria-label="Reagir"></div>
+      <button id="sheet-reply" type="button">Responder</button>
       <button id="sheet-block" type="button">Bloquear</button>
       <button id="sheet-report" type="button" class="danger">Denunciar e bloquear</button>
       <button id="sheet-cancel" type="button" class="ghost">Cancelar</button>

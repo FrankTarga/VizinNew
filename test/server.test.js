@@ -98,6 +98,17 @@ test('fluxo completo pelo WebSocket, sem vazar coordenadas', async (t) => {
   await bia.next((d) => d.t === 'ack' && d.cid === 'c-1');
   assert.equal(app.vizin.messages.size, 2);
 
+  // Reação: quem recebeu ganha um 'update' da mensagem com a contagem nova.
+  const target = anaAdd.messages[0].id;
+  await ana.send({ t: 'react', id: target, emoji: '😂' });
+  const upd = await bia.next((d) => d.t === 'update' && d.messages[0].id === target);
+  assert.deepEqual(upd.messages[0].reactions, [{ emoji: '😂', count: 1, mine: false }]);
+
+  // Digitando: aparece no meta de quem está na conversa.
+  await ana.send({ t: 'typing' });
+  const typingMeta = await bia.next((d) => d.t === 'meta' && d.typing && d.typing.includes('Ana'));
+  assert.deepEqual(typingMeta.typing, ['Ana']);
+
   // Rápido demais: erro com cid e retry, para o app tentar de novo.
   await bia.send({ t: 'msg', text: 'a', cid: 'c-2' });
   await bia.send({ t: 'msg', text: 'b', cid: 'c-3' });
