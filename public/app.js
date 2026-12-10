@@ -15,6 +15,7 @@
     feed: $('feed'), empty: $('empty'), list: $('messages'), composer: $('composer'), text: $('text'),
     devbar: $('devbar'), sheet: $('sheet'), sheetTitle: $('sheet-title'), toast: $('toast'),
     radiusMode: $('radius-mode'), radiusValue: $('radius-value'), range: $('range'),
+    reachHint: $('reach-hint'),
   };
 
   // Alcance escolhido: 'auto' ou '100' | '500' | '1000' (guardado no aparelho).
@@ -406,7 +407,35 @@
     if (expanded) {
       els.banner.textContent = `Ninguém a ${fmtRadius(baseRadius)} nos últimos 15 min. Raio ampliado para ${fmtRadius(radius)}.`;
     }
+    renderReachHint(meta);
     renderRange();
+  }
+
+  /**
+   * Vizins perto o bastante para conversar, mas fora da conversa por escolha de alcance
+   * (vale o menor quando os dois escolhem). Explica por que alguém "sumiu".
+   */
+  function renderReachHint({ radius, outOfReach }) {
+    // Só números entram no texto (ele vai para innerHTML por causa do negrito).
+    const mine = Math.max(0, Math.floor(Number(outOfReach && outOfReach.mine) || 0));
+    const theirs = Math.max(0, Math.floor(Number(outOfReach && outOfReach.theirs) || 0));
+    radius = Number(radius) || 0;
+    els.reachHint.hidden = mine === 0 && theirs === 0;
+    if (els.reachHint.hidden) return;
+
+    const parts = [];
+    if (mine > 0) {
+      const verb = mine === 1 ? 'está' : 'estão';
+      parts.push(`${vizinsLabel(mine)} ${verb} além do seu alcance de ${fmtRadius(radius)}. <strong>Toque para ampliar.</strong>`);
+    }
+    if (theirs > 0) {
+      parts.push(
+        theirs === 1
+          ? '1 vizin por perto escolheu um alcance menor e está fora da conversa.'
+          : `${theirs} vizins por perto escolheram um alcance menor e estão fora da conversa.`,
+      );
+    }
+    els.reachHint.innerHTML = parts.join(' '); // só texto montado aqui, sem nada vindo de usuários
   }
 
   // ---------- alcance: círculos aninhados ----------
@@ -601,6 +630,7 @@
     if (els.range.hidden) openRange();
     else closeRange();
   });
+  els.reachHint.addEventListener('click', openRange);
   els.range.addEventListener('click', (e) => {
     if (e.target === els.range) {
       closeRange(); // toque fora do cartão

@@ -370,6 +370,35 @@ test('mensagem usa a melhor leitura de GPS do último minuto', () => {
   assert.ok(Math.abs(later.lat - at(400).lat) < 1e-9);
 });
 
+test('avisa quem está perto mas fora da conversa por escolha de alcance', () => {
+  const { vizin, person } = setup();
+  const voce = person('Você');
+  const amigo = person('Amigo', 500); // o caso real: amigo a 500 m
+
+  // Você em 1 km, amigo no automático: conversam, ninguém fora.
+  vizin.setRadius(voce, 1000);
+  assert.deepEqual(vizin.viewFor(voce).outOfReach, { mine: 0, theirs: 0 });
+  assert.equal(vizin.viewFor(voce).nearby, 1);
+
+  // Amigo fixou 100 m: vale o menor. Para você, a limitação é dele; para ele, é dele mesmo.
+  vizin.setRadius(amigo, 100);
+  assert.equal(vizin.viewFor(voce).nearby, 0);
+  assert.deepEqual(vizin.viewFor(voce).outOfReach, { mine: 0, theirs: 1 });
+  assert.deepEqual(vizin.viewFor(amigo).outOfReach, { mine: 1, theirs: 0 });
+
+  // Você fixa 100 m e o amigo está no automático: quem limita é você.
+  vizin.setRadius(amigo, 'auto');
+  vizin.setRadius(voce, 100);
+  assert.deepEqual(vizin.viewFor(voce).outOfReach, { mine: 1, theirs: 0 });
+  assert.deepEqual(vizin.viewFor(amigo).outOfReach, { mine: 0, theirs: 1 });
+
+  // Longe demais para qualquer escolha (3 km): não conta como "fora por escolha".
+  const longe = person('Longe', 3000);
+  vizin.setRadius(voce, 1000);
+  assert.deepEqual(vizin.viewFor(voce).outOfReach, { mine: 0, theirs: 0 });
+  assert.ok(longe);
+});
+
 test('teste temporário: "1 km" alcança 4 km, mas a tela continua dizendo 1 km', () => {
   let t = 1_000_000;
   const vizin = new Vizin({ now: () => t }); // configuração padrão, a que está no ar

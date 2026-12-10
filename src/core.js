@@ -334,11 +334,20 @@ class Vizin {
     // Nos círculos, conta quem estaria na conversa se eu escolhesse aquele alcance.
     const tierCounts = tierList.map(() => 0);
     let nearby = 0;
+    // Quem está perto o bastante para conversar, mas ficou de fora por uma escolha de alcance:
+    // mine = a minha escolha é a menor; theirs = a da outra pessoa é a menor.
+    const outOfReach = { mine: 0, theirs: 0 };
     for (const other of this.users.values()) {
       if (other === user || other.connections === 0 || user.blocked.has(other.id)) continue;
       const them = radii.get(other) ?? { radius: this.radiusFor(other), fixed: other.radiusPref !== null };
       const gap = this.gap(user, other);
-      if (gap <= this.reach(this.pairRadius(me, them))) nearby += 1;
+      const pair = this.pairRadius(me, them);
+      if (gap <= this.reach(pair)) {
+        nearby += 1;
+      } else if (gap <= this.reach(Math.max(me.radius, them.radius))) {
+        const theyLimit = them.fixed && pair === them.radius && them.radius < me.radius;
+        outOfReach[theyLimit ? 'theirs' : 'mine'] += 1;
+      }
       tierList.forEach((tier, i) => {
         if (gap <= this.reach(this.pairRadius({ radius: tier, fixed: true }, them))) tierCounts[i] += 1;
       });
@@ -366,7 +375,7 @@ class Vizin {
       }
     }
     const mode = me.fixed ? 'fixed' : 'auto';
-    return { radius: me.radius, baseRadius: this.baseRadius, mode, nearby, tiers, messages };
+    return { radius: me.radius, baseRadius: this.baseRadius, mode, nearby, tiers, outOfReach, messages };
   }
 
   /** Remove mensagens expiradas e usuários sumidos há muito tempo. */

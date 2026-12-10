@@ -280,6 +280,18 @@ button { cursor: pointer; }
   text-align: center;
 }
 .banner { background: var(--accent-soft); color: var(--ink); }
+.reach-hint {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.reach-hint strong { color: var(--accent); }
 .status { background: var(--ink); color: var(--bg); }
 
 .feed {

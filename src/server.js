@@ -12,7 +12,8 @@
 //     { t: 'block', id } / { t: 'report', id } id público do autor
 //   servidor → cliente
 //     { t: 'welcome', token, id, name }
-//     { t: 'meta', radius, baseRadius, mode, nearby, tiers: [{ radius, nearby }] }
+//     { t: 'meta', radius, baseRadius, mode, nearby, tiers: [{ radius, nearby }],
+//       outOfReach: { mine, theirs } }   vizins fora da conversa por escolha de alcance
 //     { t: 'add', messages: [...] } / { t: 'remove', ids: [...] }
 //     { t: 'ack', cid }                        mensagem recebida e publicada
 //     { t: 'error', message, cid? }
@@ -89,6 +90,7 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
       mode: view.mode,
       nearby: view.nearby,
       tiers: view.tiers,
+      outOfReach: view.outOfReach,
     };
     const metaKey = JSON.stringify(meta);
     if (metaKey !== s.meta) {
