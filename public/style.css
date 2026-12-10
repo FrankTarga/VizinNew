@@ -179,7 +179,11 @@ button { cursor: pointer; }
 }
 .radius {
   flex: none;
-  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 0;
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
@@ -187,6 +191,88 @@ button { cursor: pointer; }
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+.radius-mode {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.75;
+}
+
+/* ---------- escolha de alcance: círculos aninhados ---------- */
+
+.range {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+}
+.range-card {
+  position: absolute;
+  top: calc(56px + env(safe-area-inset-top));
+  right: max(12px, calc((100vw - 520px) / 2 + 12px));
+  width: 288px;
+  padding: 16px;
+  border-radius: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+  animation: drop 0.16s ease-out;
+}
+@keyframes drop { from { transform: translateY(-8px); opacity: 0; } }
+.range-title { margin: 0; font-weight: 800; font-size: 17px; }
+.range-hint { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+
+.range-rings {
+  position: relative;
+  width: 240px;
+  height: 240px;
+  margin: 14px auto;
+}
+.ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12px 0 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.r1000 { width: 240px; height: 240px; background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+.r500 { width: 164px; height: 164px; background: color-mix(in srgb, var(--accent) 15%, var(--surface)); }
+.r100 {
+  width: 88px;
+  height: 88px;
+  align-items: center;
+  padding: 0;
+  background: color-mix(in srgb, var(--accent) 28%, var(--surface));
+}
+.ring-label { white-space: pre-line; line-height: 1.25; text-align: center; }
+.ring:hover { border-color: var(--accent); }
+.ring.current { border: 2px dashed var(--accent); }
+.ring[aria-pressed="true"] { border: 2.5px solid var(--accent); }
+.ring[aria-pressed="true"] .ring-label,
+.ring.current .ring-label { color: var(--accent); font-weight: 800; }
+
+.range-auto {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: var(--bg);
+  text-align: left;
+}
+.range-auto span { color: var(--muted); font-size: 12px; }
+.range-auto[aria-pressed="true"] { border-color: var(--accent); }
+.range-auto[aria-pressed="true"] strong { color: var(--accent); }
 
 .banner, .status {
   padding: 9px 16px;
@@ -353,6 +439,6 @@ button.bubble:active { filter: brightness(0.95); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rings span, .pulse, .sheet-card { animation: none; }
+  .rings span, .pulse, .sheet-card, .range-card { animation: none; }
   .rings span:first-child { opacity: 0.25; transform: translate(-50%, -50%) scale(0.6); }
 }

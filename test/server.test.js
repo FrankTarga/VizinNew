@@ -89,6 +89,16 @@ test('fluxo completo pelo WebSocket, sem vazar coordenadas', async (t) => {
   const removed = await ana.next((d) => d.t === 'remove');
   assert.deepEqual(removed.ids, [add.messages[0].id]);
 
+  // Escolher alcance pelo WebSocket muda o modo e o raio.
+  await ana.send({ t: 'radius', value: 500 });
+  const fixed = await ana.next((d) => d.t === 'meta' && d.mode === 'fixed');
+  assert.equal(fixed.radius, 500);
+  assert.deepEqual(fixed.tiers.map((t) => t.radius), [100, 500, 1000]);
+  await ana.send({ t: 'radius', value: 'auto' });
+  await ana.next((d) => d.t === 'meta' && d.mode === 'auto');
+  await ana.send({ t: 'radius', value: 42 });
+  assert.equal((await ana.next((d) => d.t === 'error')).message, 'Alcance inválido.');
+
   // Heartbeat: o servidor responde ping.
   await ana.send({ t: 'ping' });
   await ana.next((d) => d.t === 'pong');

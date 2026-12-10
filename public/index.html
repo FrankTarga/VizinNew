@@ -33,8 +33,28 @@
     <header class="top">
       <span class="brand">vizin<span>.</span></span>
       <span class="presence"><span class="pulse" aria-hidden="true"></span><span id="presence">Procurando vizins…</span></span>
-      <span id="radius" class="radius" title="Raio de alcance">100 m</span>
+      <button id="radius" class="radius" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="range" title="Escolher alcance">
+        <span id="radius-mode" class="radius-mode">auto</span>
+        <span id="radius-value">100 m</span>
+        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
     </header>
+
+    <div id="range" class="range" hidden>
+      <div class="range-card" role="dialog" aria-labelledby="range-title">
+        <p id="range-title" class="range-title">Alcance</p>
+        <p class="range-hint">Toque num círculo para escolher até onde conversar. O número é quantos vizins estão nele agora.</p>
+        <div class="range-rings">
+          <button type="button" class="ring r1000" data-radius="1000"><span class="ring-label"></span></button>
+          <button type="button" class="ring r500" data-radius="500"><span class="ring-label"></span></button>
+          <button type="button" class="ring r100" data-radius="100"><span class="ring-label"></span></button>
+        </div>
+        <button type="button" class="range-auto" data-radius="auto">
+          <strong>Automático</strong>
+          <span>Começa em 100 m e amplia sozinho quando não há ninguém por perto.</span>
+        </button>
+      </div>
+    </div>
     <div id="banner" class="banner" hidden></div>
     <div id="gps" class="banner" hidden></div>
     <div id="status" class="status" hidden>Reconectando…</div>

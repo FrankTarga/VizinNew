@@ -45,7 +45,8 @@ e as mensagens antigas somem (estão só em memória). Para um app efêmero, iss
 
 | Regra | Onde |
 |---|---|
-| Raio de 100 m que cresce para 500 m e 1 km sem atividade nos últimos 15 min | `radiusFor` em [src/core.js](src/core.js) |
+| Raio de 100 m que cresce para 500 m e 1 km sem atividade nos últimos 15 min (modo automático) | `autoRadius` em [src/core.js](src/core.js) |
+| Tocar no balão do raio abre círculos aninhados (100 m ⊂ 500 m ⊂ 1 km) com quantos vizins há em cada um; a pessoa escolhe um ou volta ao automático | `setRadius` + `tiers` em `viewFor` |
 | Contador "N vizins por perto" (quem está com o app aberto dentro do raio) | `viewFor` |
 | Mensagens somem após 2 h ou quando você sai do raio delas | `viewFor` + `sweep` |
 | Bloquear; denunciar (também bloqueia); shadowban após 3 denúncias | `block`, `report`, `isShadowbanned` |

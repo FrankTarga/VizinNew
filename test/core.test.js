@@ -207,6 +207,50 @@ test('posição que chega cedo demais não se perde: é aplicada depois', () => 
   assert.equal(vizin.applyPending(), false, 'nada mais pendente');
 });
 
+test('a pessoa escolhe o alcance; os círculos contam quem está em cada um', () => {
+  const { vizin, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 50);
+  const caio = person('Caio', 400);
+  person('Duda', 900);
+  vizin.postMessage(caio, 'do outro lado da praça');
+
+  // Automático: Bia está perto, então fica em 100 m e não vê Caio.
+  let view = vizin.viewFor(ana);
+  assert.equal(view.mode, 'auto');
+  assert.equal(view.radius, 100);
+  assert.deepEqual(view.tiers, [
+    { radius: 100, nearby: 1 },
+    { radius: 500, nearby: 2 },
+    { radius: 1000, nearby: 3 },
+  ]);
+  assert.equal(view.messages.length, 0);
+
+  // Ana escolhe 500 m: passa a ver Caio e a mensagem dele.
+  vizin.setRadius(ana, 500);
+  view = vizin.viewFor(ana);
+  assert.equal(view.mode, 'fixed');
+  assert.equal(view.radius, 500);
+  assert.equal(view.nearby, 2);
+  assert.deepEqual(view.messages.map((m) => m.text), ['do outro lado da praça']);
+
+  // 1 km: todo mundo.
+  vizin.setRadius(ana, '1000');
+  assert.equal(vizin.viewFor(ana).nearby, 3);
+
+  // Escolher 100 m mesmo sem ninguém perto: não amplia sozinho.
+  vizin.setRadius(bia, 100);
+  vizin.block(bia, ana.id);
+  assert.equal(vizin.viewFor(bia).radius, 100);
+
+  // Volta ao automático; valores fora da escala são recusados.
+  vizin.setRadius(ana, 'auto');
+  assert.equal(vizin.viewFor(ana).mode, 'auto');
+  assert.equal(vizin.viewFor(ana).radius, 100);
+  assert.throws(() => vizin.setRadius(ana, 250), VizinError);
+  assert.throws(() => vizin.setRadius(ana, 'muito'), VizinError);
+});
+
 test('reentrar com o token mantém identidade e troca o nome', () => {
   const { vizin, person } = setup();
   const ana = person('Ana');

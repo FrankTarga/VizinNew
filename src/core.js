@@ -96,6 +96,7 @@ class Vizin {
       lng,
       slack,
       pending: null, // posição que chegou cedo demais e espera a vez
+      radiusPref: null, // null = automático; senão um dos radiusTiers, escolhido pela pessoa
       lastSeen: now,
       lastLocationAt: now,
       lastMessageAt: 0,
@@ -201,11 +202,27 @@ class Vizin {
     return !this.isShadowbanned(msg.author);
   }
 
+  /** Escolha da pessoa: 'auto' (ou null) ou um dos raios da escala. */
+  setRadius(user, value) {
+    if (value === 'auto' || value === null || value === undefined) {
+      user.radiusPref = null;
+      return;
+    }
+    const radius = Number(value);
+    if (!this.cfg.radiusTiers.includes(radius)) throw new VizinError('Alcance inválido.');
+    user.radiusPref = radius;
+  }
+
+  /** Raio em uso: o escolhido pela pessoa ou, no automático, o calculado. */
+  radiusFor(user) {
+    return user.radiusPref ?? this.autoRadius(user);
+  }
+
   /**
    * Menor raio da escala que contém alguma atividade recente
    * (outra pessoa vista ou mensagem nos últimos 15 min). Sem nada, o maior raio.
    */
-  radiusFor(user) {
+  autoRadius(user) {
     const since = this.now() - this.cfg.activityWindowMs;
     let nearest = Infinity;
     for (const other of this.users.values()) {
@@ -223,18 +240,26 @@ class Vizin {
   /** Tudo o que um usuário pode saber agora. Nunca inclui coordenadas. */
   viewFor(user) {
     const radius = this.radiusFor(user);
+    // Quantas pessoas com o app aberto há em cada círculo (círculos aninhados: 1 km inclui 500 m).
+    const tierCounts = this.cfg.radiusTiers.map(() => 0);
     let nearby = 0;
     for (const other of this.users.values()) {
       if (other === user || other.connections === 0 || user.blocked.has(other.id)) continue;
-      if (this.gap(user, other) <= radius) nearby += 1;
+      const gap = this.gap(user, other);
+      if (gap <= radius) nearby += 1;
+      this.cfg.radiusTiers.forEach((tier, i) => {
+        if (gap <= tier) tierCounts[i] += 1;
+      });
     }
+    const tiers = this.cfg.radiusTiers.map((tier, i) => ({ radius: tier, nearby: tierCounts[i] }));
     const expiresBefore = this.now() - this.cfg.messageTtlMs;
     const messages = [];
     for (const msg of this.messages.values()) {
       if (msg.createdAt <= expiresBefore || !this.canSee(user, msg)) continue;
       if (this.gap(user, msg) <= radius) messages.push(msg);
     }
-    return { radius, baseRadius: this.baseRadius, nearby, messages };
+    const mode = user.radiusPref === null ? 'auto' : 'fixed';
+    return { radius, baseRadius: this.baseRadius, mode, nearby, tiers, messages };
   }
 
   /** Remove mensagens expiradas e usuários sumidos há muito tempo. */

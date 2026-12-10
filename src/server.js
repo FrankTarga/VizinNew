@@ -3,14 +3,15 @@
 //
 // Protocolo (JSON):
 //   cliente → servidor
-//     { t: 'hello', token?, name, lat, lng, acc? }   entra (ou volta) no chat
+//     { t: 'hello', token?, name, lat, lng, acc?, radius? }   entra (ou volta) no chat
 //     { t: 'loc', lat, lng, acc? }             nova posição (acc = precisão em m)
+//     { t: 'radius', value }                   alcance: 'auto' | 100 | 500 | 1000
 //     { t: 'ping' }                            responde { t: 'pong' }
 //     { t: 'msg', text }                       envia mensagem
 //     { t: 'block', id } / { t: 'report', id } id público do autor
 //   servidor → cliente
 //     { t: 'welcome', token, id, name }
-//     { t: 'meta', radius, baseRadius, nearby }
+//     { t: 'meta', radius, baseRadius, mode, nearby, tiers: [{ radius, nearby }] }
 //     { t: 'add', messages: [...] } / { t: 'remove', ids: [...] }
 //     { t: 'error', message }
 // Coordenadas só entram; nunca saem.
@@ -79,7 +80,14 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
   // Envia a cada sessão só o que mudou desde o último envio.
   function pushTo(s) {
     const view = vizin.viewFor(s.user);
-    const meta = { t: 'meta', radius: view.radius, baseRadius: view.baseRadius, nearby: view.nearby };
+    const meta = {
+      t: 'meta',
+      radius: view.radius,
+      baseRadius: view.baseRadius,
+      mode: view.mode,
+      nearby: view.nearby,
+      tiers: view.tiers,
+    };
     const metaKey = JSON.stringify(meta);
     if (metaKey !== s.meta) {
       s.meta = metaKey;
@@ -101,6 +109,11 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
     if (d.t === 'hello') {
       if (s.user) return;
       const user = vizin.join({ token: d.token, name: d.name, lat: d.lat, lng: d.lng, acc: d.acc });
+      try {
+        vizin.setRadius(user, d.radius); // escolha salva no aparelho; inválida → automático
+      } catch {
+        vizin.setRadius(user, 'auto');
+      }
       vizin.connect(user);
       s.user = user;
       sessions.add(s);
@@ -119,6 +132,10 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
         break;
       case 'msg':
         vizin.postMessage(s.user, d.text);
+        pushAll();
+        break;
+      case 'radius':
+        vizin.setRadius(s.user, d.value);
         pushAll();
         break;
       case 'block':

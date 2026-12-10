@@ -14,10 +14,17 @@
     chat: $('chat'), presence: $('presence'), radius: $('radius'), banner: $('banner'), status: $('status'), gps: $('gps'),
     feed: $('feed'), empty: $('empty'), list: $('messages'), composer: $('composer'), text: $('text'),
     devbar: $('devbar'), sheet: $('sheet'), sheetTitle: $('sheet-title'), toast: $('toast'),
+    radiusMode: $('radius-mode'), radiusValue: $('radius-value'), range: $('range'),
   };
+
+  // Alcance escolhido: 'auto' ou '100' | '500' | '1000' (guardado no aparelho).
+  const RADIUS_CHOICES = ['auto', '100', '500', '1000'];
+  const savedRadius = store.getItem('vizin.radius');
 
   const state = {
     name: '',
+    radiusPref: RADIUS_CHOICES.includes(savedRadius) ? savedRadius : 'auto',
+    meta: null, // último { radius, baseRadius, mode, nearby, tiers } do servidor
     ws: null,
     welcomed: false,
     retry: 0,
@@ -196,6 +203,7 @@
         lat: state.pos.lat,
         lng: state.pos.lng,
         acc: state.pos.acc,
+        radius: radiusValue(state.radiusPref),
       });
     };
     ws.onmessage = (e) => {
@@ -306,15 +314,68 @@
     els.joinError.textContent = error || '';
   }
 
-  function renderMeta({ radius, baseRadius, nearby }) {
-    els.presence.textContent =
-      nearby === 0 ? 'Só você por aqui' : nearby === 1 ? '1 vizin por perto' : `${nearby} vizins por perto`;
-    els.radius.textContent = fmtRadius(radius);
-    const expanded = radius > baseRadius;
+  const vizinsLabel = (n) => (n === 1 ? '1 vizin' : `${n} vizins`);
+
+  function renderMeta(meta) {
+    state.meta = meta;
+    const { radius, baseRadius, nearby } = meta;
+    const auto = (meta.mode || 'auto') === 'auto';
+    els.presence.textContent = nearby === 0 ? 'Só você por aqui' : `${vizinsLabel(nearby)} por perto`;
+    els.radiusValue.textContent = fmtRadius(radius);
+    els.radiusMode.hidden = !auto;
+    // O aviso de "raio ampliado" só faz sentido quando quem ampliou foi o automático.
+    const expanded = auto && radius > baseRadius;
     els.banner.hidden = !expanded;
     if (expanded) {
       els.banner.textContent = `Ninguém a ${fmtRadius(baseRadius)} nos últimos 15 min. Raio ampliado para ${fmtRadius(radius)}.`;
     }
+    renderRange();
+  }
+
+  // ---------- alcance: círculos aninhados ----------
+
+  const radiusValue = (pref) => (pref === 'auto' ? 'auto' : Number(pref));
+
+  function renderRange() {
+    const meta = state.meta;
+    const counts = new Map(((meta && meta.tiers) || []).map((t) => [String(t.radius), t.nearby]));
+    for (const ring of els.range.querySelectorAll('.ring')) {
+      const r = ring.dataset.radius;
+      const n = counts.get(r) ?? 0;
+      const label = fmtRadius(Number(r));
+      // O círculo de dentro é pequeno: número na linha de baixo.
+      ring.querySelector('.ring-label').textContent = r === '100' ? `${label}\n${n}` : `${label} · ${n}`;
+      ring.setAttribute('aria-label', `${label}, ${vizinsLabel(n)}`);
+      ring.setAttribute('aria-pressed', String(state.radiusPref === r));
+      // No automático, marca (tracejado) o círculo que está em uso agora.
+      ring.classList.toggle('current', state.radiusPref === 'auto' && meta && String(meta.radius) === r);
+    }
+    els.range.querySelector('.range-auto').setAttribute('aria-pressed', String(state.radiusPref === 'auto'));
+  }
+
+  function openRange() {
+    renderRange();
+    els.range.hidden = false;
+    els.radius.setAttribute('aria-expanded', 'true');
+    const selected = els.range.querySelector('[aria-pressed="true"]');
+    if (selected) selected.focus();
+  }
+
+  function closeRange() {
+    if (els.range.hidden) return;
+    els.range.hidden = true;
+    els.radius.setAttribute('aria-expanded', 'false');
+    els.radius.focus();
+  }
+
+  function chooseRadius(pref) {
+    if (!RADIUS_CHOICES.includes(pref)) return;
+    state.radiusPref = pref;
+    store.setItem('vizin.radius', pref);
+    send({ t: 'radius', value: radiusValue(pref) });
+    renderRange();
+    closeRange();
+    toast(pref === 'auto' ? 'Alcance automático.' : `Alcance: ${fmtRadius(Number(pref))}.`);
   }
 
   function render(forceScroll = false) {
@@ -438,7 +499,22 @@
     if (e.target === els.sheet) closeSheet();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !els.sheet.hidden) closeSheet();
+    if (e.key !== 'Escape') return;
+    if (!els.sheet.hidden) closeSheet();
+    closeRange();
+  });
+
+  els.radius.addEventListener('click', () => {
+    if (els.range.hidden) openRange();
+    else closeRange();
+  });
+  els.range.addEventListener('click', (e) => {
+    if (e.target === els.range) {
+      closeRange(); // toque fora do cartão
+      return;
+    }
+    const option = e.target.closest('[data-radius]');
+    if (option) chooseRadius(option.dataset.radius);
   });
 
   els.devbar.addEventListener('click', (e) => {
