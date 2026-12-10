@@ -6,6 +6,7 @@
 //     { t: 'hello', token?, name, lat, lng, acc?, radius? }   entra (ou volta) no chat
 //     { t: 'loc', lat, lng, acc? }             nova posição (acc = precisão em m)
 //     { t: 'radius', value }                   alcance: 'auto' | 100 | 500 | 1000
+//     { t: 'msg', text, cid? }                 cid = id do envio; reenvio não duplica
 //     { t: 'ping' }                            responde { t: 'pong' }
 //     { t: 'msg', text }                       envia mensagem
 //     { t: 'block', id } / { t: 'report', id } id público do autor
@@ -13,7 +14,8 @@
 //     { t: 'welcome', token, id, name }
 //     { t: 'meta', radius, baseRadius, mode, nearby, tiers: [{ radius, nearby }] }
 //     { t: 'add', messages: [...] } / { t: 'remove', ids: [...] }
-//     { t: 'error', message }
+//     { t: 'ack', cid }                        mensagem recebida e publicada
+//     { t: 'error', message, cid? }
 // Coordenadas só entram; nunca saem.
 
 const http = require('node:http');
@@ -78,8 +80,8 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
   };
 
   // Envia a cada sessão só o que mudou desde o último envio.
-  function pushTo(s) {
-    const view = vizin.viewFor(s.user);
+  function pushTo(s, radii) {
+    const view = vizin.viewFor(s.user, radii);
     const meta = {
       t: 'meta',
       radius: view.radius,
@@ -102,7 +104,8 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
   }
 
   const pushAll = () => {
-    for (const s of sessions) pushTo(s);
+    const radii = vizin.computeRadii(); // o raio de cada um, uma vez por rodada
+    for (const s of sessions) pushTo(s, radii);
   };
 
   function handle(s, d) {
@@ -131,8 +134,10 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
         if (vizin.updateLocation(s.user, d.lat, d.lng, d.acc)) pushAll();
         break;
       case 'msg':
-        vizin.postMessage(s.user, d.text);
+        vizin.postMessage(s.user, d.text, d.cid); // reenvio com o mesmo cid não duplica
         pushAll();
+        // Confirma depois do 'add': o app troca o "enviando…" pela mensagem real.
+        if (typeof d.cid === 'string') send(s.ws, { t: 'ack', cid: d.cid });
         break;
       case 'radius':
         vizin.setRadius(s.user, d.value);
@@ -168,8 +173,18 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
       try {
         handle(s, data);
       } catch (err) {
-        if (err instanceof VizinError) send(ws, { t: 'error', message: err.message });
-        else console.error(err);
+        if (err instanceof VizinError) {
+          // Erro de um envio volta com o cid, para o app saber qual mensagem falhou.
+          const cid = data.t === 'msg' && typeof data.cid === 'string' ? data.cid : undefined;
+          send(ws, {
+            t: 'error',
+            message: err.message,
+            ...(cid ? { cid } : {}),
+            ...(err.retry ? { retry: true } : {}),
+          });
+        } else {
+          console.error(err);
+        }
       }
     });
     ws.on('close', () => {
@@ -209,12 +224,25 @@ function start({ port = Number(process.env.PORT) || 3000, vizin = new Vizin(), t
     await new Promise((resolve) => server.close(resolve));
   }
 
-  return { server, vizin, ready, close, pushAll };
+  /**
+   * Encerramento educado (deploy ou reinício no Render): avisa cada app com o
+   * código 1012 "reiniciando", para ele reconectar já na instância nova.
+   */
+  function shutdown() {
+    clearInterval(timer);
+    for (const ws of wss.clients) ws.close(1012, 'reiniciando');
+    server.close();
+    setTimeout(() => process.exit(0), 1500).unref();
+  }
+
+  return { server, vizin, ready, close, shutdown, pushAll };
 }
 
 if (require.main === module) {
-  const { ready } = start();
+  const { ready, shutdown } = start();
   ready.then((port) => console.log(`Vizin rodando em http://localhost:${port}`));
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 module.exports = { start };

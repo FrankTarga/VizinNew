@@ -16,10 +16,23 @@ const DEFAULTS = {
   minLocationIntervalMs: 2000,
   // GPS dentro de casa erra muito. A precisão informada vira uma "folga"
   // que aproxima as pessoas, limitada a este valor por pessoa.
-  maxSlackMeters: 100,
+  maxSlackMeters: 150,
+  // Mensagem já entregue só some se a pessoa se afastar este tanto além do
+  // raio em que a recebeu: oscilação do GPS ou troca de faixa não apagam conversa.
+  leaveMarginMeters: 200,
+  // Ao enviar, a mensagem usa a leitura de GPS mais precisa deste período.
+  bestFixWindowMs: 60_000,
+  // Quantos ids de envio (cid) lembrar por pessoa, para ignorar reenvios.
+  recentCidLimit: 100,
 };
 
-class VizinError extends Error {}
+class VizinError extends Error {
+  /** retry: true quando tentar de novo daqui a pouco resolve (ex.: rápido demais). */
+  constructor(message, { retry = false } = {}) {
+    super(message);
+    this.retry = retry;
+  }
+}
 
 const randomHex = (bytes) => crypto.randomBytes(bytes).toString('hex');
 
@@ -86,6 +99,7 @@ class Vizin {
       Object.assign(user, {
         name: cleanName, lat, lng, slack, pending: null, lastSeen: now, lastLocationAt: now,
       });
+      this.recordFix(user);
       return user;
     }
     user = {
@@ -103,10 +117,30 @@ class Vizin {
       connections: 0,
       blocked: new Set(),
       reportedBy: new Set(),
+      bestFix: null, // leitura de GPS mais precisa do último minuto
+      seen: new Map(), // id da mensagem -> raio em que foi entregue a esta pessoa
+      cids: new Map(), // id de envio do cliente -> id da mensagem (evita duplicar reenvios)
     };
     this.users.set(user.token, user);
     this.byId.set(user.id, user);
+    this.recordFix(user);
     return user;
+  }
+
+  /** Guarda a leitura atual se for a melhor recente. */
+  recordFix(user) {
+    const now = this.now();
+    const best = user.bestFix;
+    if (!best || user.slack <= best.slack || now - best.at > this.cfg.bestFixWindowMs) {
+      user.bestFix = { lat: user.lat, lng: user.lng, slack: user.slack, at: now };
+    }
+  }
+
+  /** Posição para carimbar numa mensagem: a melhor do último minuto, senão a atual. */
+  sendingFix(user) {
+    const best = user.bestFix;
+    if (best && this.now() - best.at <= this.cfg.bestFixWindowMs && best.slack < user.slack) return best;
+    return { lat: user.lat, lng: user.lng, slack: user.slack };
   }
 
   connect(user) {
@@ -141,6 +175,7 @@ class Vizin {
       return false;
     }
     Object.assign(user, next, { pending: null, lastLocationAt: now, lastSeen: now });
+    this.recordFix(user);
     return true;
   }
 
@@ -156,26 +191,43 @@ class Vizin {
     return changed;
   }
 
-  postMessage(user, text) {
+  /**
+   * Publica uma mensagem. `cid` é um id gerado pelo app para cada envio:
+   * se o mesmo cid chegar de novo (reenvio depois de reconectar), devolve a
+   * mensagem já criada em vez de duplicar (ou null, se ela já expirou).
+   */
+  postMessage(user, text, cid) {
+    const validCid = typeof cid === 'string' && cid.length > 0 && cid.length <= 64;
+    if (validCid && user.cids.has(cid)) return this.messages.get(user.cids.get(cid)) ?? null;
+
     const clean = cleanText(text, this.cfg.maxMessageLength);
     if (!clean) throw new VizinError('Mensagem vazia.');
     const now = this.now();
     if (now - user.lastMessageAt < this.cfg.minMessageIntervalMs) {
-      throw new VizinError('Calma, uma de cada vez.');
+      throw new VizinError('Calma, uma de cada vez.', { retry: true });
     }
     user.lastMessageAt = now;
     user.lastSeen = now;
+    const fix = this.sendingFix(user);
     const msg = {
       id: randomHex(8),
+      cid: validCid ? cid : null,
       author: user,
       authorName: user.name,
       text: clean,
-      lat: user.lat,
-      lng: user.lng,
-      slack: user.slack, // a imprecisão do autor viaja junto com a mensagem
+      lat: fix.lat,
+      lng: fix.lng,
+      slack: fix.slack, // a imprecisão do autor viaja junto com a mensagem
+      // Alcance do autor no envio: entra na regra simétrica de quem vê.
+      authorRadius: this.radiusFor(user),
+      authorFixed: user.radiusPref !== null,
       createdAt: now,
     };
     this.messages.set(msg.id, msg);
+    if (validCid) {
+      user.cids.set(cid, msg.id);
+      if (user.cids.size > this.cfg.recentCidLimit) user.cids.delete(user.cids.keys().next().value);
+    }
     return msg;
   }
 
@@ -237,29 +289,73 @@ class Vizin {
     return tiers.find((tier) => nearest <= tier) ?? tiers[tiers.length - 1];
   }
 
-  /** Tudo o que um usuário pode saber agora. Nunca inclui coordenadas. */
-  viewFor(user) {
-    const radius = this.radiusFor(user);
-    // Quantas pessoas com o app aberto há em cada círculo (círculos aninhados: 1 km inclui 500 m).
-    const tierCounts = this.cfg.radiusTiers.map(() => 0);
+  /**
+   * Alcance de um par de pessoas: os dois se veem, ou nenhum se vê.
+   * - os dois no automático: o maior (o automático só amplia por falta de gente);
+   * - um escolheu o alcance: vale a escolha dele;
+   * - os dois escolheram: o menor (ninguém recebe além do que escolheu).
+   * Cada lado é { radius, fixed }.
+   */
+  pairRadius(a, b) {
+    if (a.fixed && b.fixed) return Math.min(a.radius, b.radius);
+    if (a.fixed) return a.radius;
+    if (b.fixed) return b.radius;
+    return Math.max(a.radius, b.radius);
+  }
+
+  /** Raio de cada pessoa, calculado uma vez por rodada de envio. */
+  computeRadii() {
+    const radii = new Map();
+    for (const user of this.users.values()) {
+      radii.set(user, { radius: this.radiusFor(user), fixed: user.radiusPref !== null });
+    }
+    return radii;
+  }
+
+  /**
+   * Tudo o que um usuário pode saber agora. Nunca inclui coordenadas.
+   * Passe `radii` (de computeRadii) quando montar a visão de várias pessoas.
+   */
+  viewFor(user, radii = this.computeRadii()) {
+    const me = radii.get(user) ?? { radius: this.radiusFor(user), fixed: user.radiusPref !== null };
+    const tierList = this.cfg.radiusTiers;
+
+    // Presença pela mesma regra de par das mensagens: o contador bate com a conversa.
+    // Nos círculos, conta quem estaria na conversa se eu escolhesse aquele alcance.
+    const tierCounts = tierList.map(() => 0);
     let nearby = 0;
     for (const other of this.users.values()) {
       if (other === user || other.connections === 0 || user.blocked.has(other.id)) continue;
+      const them = radii.get(other) ?? { radius: this.radiusFor(other), fixed: other.radiusPref !== null };
       const gap = this.gap(user, other);
-      if (gap <= radius) nearby += 1;
-      this.cfg.radiusTiers.forEach((tier, i) => {
-        if (gap <= tier) tierCounts[i] += 1;
+      if (gap <= this.pairRadius(me, them)) nearby += 1;
+      tierList.forEach((tier, i) => {
+        if (gap <= this.pairRadius({ radius: tier, fixed: true }, them)) tierCounts[i] += 1;
       });
     }
-    const tiers = this.cfg.radiusTiers.map((tier, i) => ({ radius: tier, nearby: tierCounts[i] }));
+    const tiers = tierList.map((tier, i) => ({ radius: tier, nearby: tierCounts[i] }));
+
     const expiresBefore = this.now() - this.cfg.messageTtlMs;
     const messages = [];
     for (const msg of this.messages.values()) {
       if (msg.createdAt <= expiresBefore || !this.canSee(user, msg)) continue;
-      if (this.gap(user, msg) <= radius) messages.push(msg);
+      const limit =
+        msg.author === user
+          ? me.radius
+          : this.pairRadius(me, { radius: msg.authorRadius, fixed: msg.authorFixed });
+      const gap = this.gap(user, msg);
+      const deliveredAt = user.seen.get(msg.id);
+      // Já entregue: só some se a pessoa se afastar de verdade.
+      const keep = deliveredAt !== undefined && gap <= deliveredAt + this.cfg.leaveMarginMeters;
+      if (gap <= limit || keep) {
+        messages.push(msg);
+        if (deliveredAt === undefined || limit > deliveredAt) user.seen.set(msg.id, Math.max(limit, deliveredAt ?? 0));
+      } else if (deliveredAt !== undefined) {
+        user.seen.delete(msg.id); // saiu do alcance: se voltar, recebe de novo
+      }
     }
-    const mode = user.radiusPref === null ? 'auto' : 'fixed';
-    return { radius, baseRadius: this.baseRadius, mode, nearby, tiers, messages };
+    const mode = me.fixed ? 'fixed' : 'auto';
+    return { radius: me.radius, baseRadius: this.baseRadius, mode, nearby, tiers, messages };
   }
 
   /** Remove mensagens expiradas e usuários sumidos há muito tempo. */
@@ -272,6 +368,10 @@ class Vizin {
       if (user.connections === 0 && user.lastSeen < now - this.cfg.userRetentionMs) {
         this.users.delete(token);
         this.byId.delete(user.id);
+        continue;
+      }
+      for (const id of user.seen.keys()) {
+        if (!this.messages.has(id)) user.seen.delete(id);
       }
     }
   }
@@ -286,6 +386,8 @@ function messageDto(msg, viewer) {
     text: msg.text,
     at: msg.createdAt,
     mine: msg.author === viewer,
+    // Só o autor recebe o cid: é o que o app usa para trocar "enviando…" pela mensagem.
+    ...(msg.author === viewer && msg.cid ? { cid: msg.cid } : {}),
   };
 }
 

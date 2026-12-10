@@ -169,25 +169,25 @@ test('valida nome, mensagem, coordenadas e limita frequência', () => {
   assert.equal(vizin.updateLocation(ana, at(10).lat, at(10).lng), true);
 });
 
-test('GPS impreciso: a precisão aproxima pessoas, mas com limite de 100 m cada', () => {
+test('GPS impreciso: a precisão aproxima pessoas, mas com limite de 150 m cada', () => {
   const { vizin, clock, person } = setup();
   const ana = person('Ana');
-  // Mesma casa, mas o GPS de Bia "jogou" ela 250 m para o lado.
-  const bia = vizin.join({ name: 'Bia', ...at(250), acc: 180 });
+  // Mesma casa, mas o GPS de Bia "jogou" ela 300 m para o lado.
+  const bia = vizin.join({ name: 'Bia', ...at(300), acc: 180 });
   vizin.connect(bia);
-  // 250 − 100 = 150 m: fora dos 100 m, então o raio de Ana sobe para 500 m.
+  // 300 − 150 = 150 m: fora dos 100 m, então o raio de Ana sobe para 500 m.
   assert.equal(vizin.viewFor(ana).radius, 500);
 
   clock.advance(2000);
   vizin.updateLocation(ana, at(0).lat, at(0).lng, 60);
-  // 250 m − 100 (folga máxima de Bia) − 60 (Ana) = 90 m → dentro de 100 m.
+  // 300 m − 150 (folga máxima de Bia) − 60 (Ana) = 90 m → dentro de 100 m.
   assert.equal(vizin.viewFor(ana).radius, 100);
   assert.equal(vizin.viewFor(ana).nearby, 1);
   vizin.postMessage(bia, 'tô na sala');
   assert.equal(vizin.viewFor(ana).messages.length, 1);
 
   // Precisão absurda ou inválida não passa do limite / vira zero.
-  assert.equal(vizin.slackFor(5000), 100);
+  assert.equal(vizin.slackFor(5000), 150);
   assert.equal(vizin.slackFor(-1), 0);
   assert.equal(vizin.slackFor('50'), 0);
   assert.equal(vizin.slackFor(NaN), 0);
@@ -215,7 +215,8 @@ test('a pessoa escolhe o alcance; os círculos contam quem está em cada um', ()
   person('Duda', 900);
   vizin.postMessage(caio, 'do outro lado da praça');
 
-  // Automático: Bia está perto, então fica em 100 m e não vê Caio.
+  // Automático: Bia está perto, então o raio de Ana é 100 m. Mas Caio (400 m)
+  // está no automático com 500 m e alcança Ana: pela regra do par, os dois se veem.
   let view = vizin.viewFor(ana);
   assert.equal(view.mode, 'auto');
   assert.equal(view.radius, 100);
@@ -224,15 +225,15 @@ test('a pessoa escolhe o alcance; os círculos contam quem está em cada um', ()
     { radius: 500, nearby: 2 },
     { radius: 1000, nearby: 3 },
   ]);
-  assert.equal(view.messages.length, 0);
-
-  // Ana escolhe 500 m: passa a ver Caio e a mensagem dele.
-  vizin.setRadius(ana, 500);
-  view = vizin.viewFor(ana);
-  assert.equal(view.mode, 'fixed');
-  assert.equal(view.radius, 500);
   assert.equal(view.nearby, 2);
   assert.deepEqual(view.messages.map((m) => m.text), ['do outro lado da praça']);
+
+  // Ana fixa 100 m: quem escolhe manda. Caio sai da conversa dela (e ela da dele).
+  vizin.setRadius(ana, 100);
+  view = vizin.viewFor(ana);
+  assert.equal(view.mode, 'fixed');
+  assert.equal(view.radius, 100);
+  assert.equal(view.nearby, 1);
 
   // 1 km: todo mundo.
   vizin.setRadius(ana, '1000');
@@ -249,6 +250,123 @@ test('a pessoa escolhe o alcance; os círculos contam quem está em cada um', ()
   assert.equal(vizin.viewFor(ana).radius, 100);
   assert.throws(() => vizin.setRadius(ana, 250), VizinError);
   assert.throws(() => vizin.setRadius(ana, 'muito'), VizinError);
+});
+
+// ---------- auditoria de entrega ----------
+
+/** Quem vê a mensagem de quem: matriz para checar simetria. */
+function sees(vizin, viewer, author) {
+  return vizin.viewFor(viewer).messages.some((m) => m.author === author);
+}
+
+test('conversa nunca é de mão única: se A vê B, B vê A', () => {
+  const { vizin, clock, person } = setup();
+  // Ana tem Bia a 50 m (raio 100). Caio está a 150 m de Ana e ninguém a 100 m dele (raio 500).
+  const ana = person('Ana');
+  const bia = person('Bia', -50);
+  const caio = person('Caio', 150);
+  vizin.postMessage(ana, 'oi');
+  vizin.postMessage(caio, 'oi também');
+  clock.advance(1000);
+  assert.equal(sees(vizin, caio, ana), sees(vizin, ana, caio));
+  assert.equal(sees(vizin, ana, caio), true, 'automático + automático: vale o maior');
+  assert.equal(vizin.viewFor(ana).nearby, 2, 'contador bate com a conversa');
+
+  // Os dois fixos: vale o menor → nenhum vê o outro.
+  vizin.setRadius(ana, 100);
+  vizin.setRadius(caio, 500);
+  assert.equal(sees(vizin, caio, ana), sees(vizin, ana, caio));
+  // (a mensagem já entregue continua: some só se alguém se afastar de verdade)
+  const fresh = setup();
+  const a2 = fresh.person('A');
+  const c2 = fresh.person('C', 150);
+  fresh.vizin.setRadius(a2, 100);
+  fresh.vizin.setRadius(c2, 500);
+  fresh.vizin.postMessage(a2, 'x');
+  fresh.vizin.postMessage(c2, 'y');
+  assert.equal(sees(fresh.vizin, a2, c2), false);
+  assert.equal(sees(fresh.vizin, c2, a2), false);
+  assert.ok(bia);
+});
+
+test('mensagem entregue não some por oscilação do GPS; some ao se afastar de verdade', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 60);
+  vizin.setRadius(ana, 100);
+  vizin.setRadius(bia, 100);
+  vizin.postMessage(bia, 'tô na cozinha');
+  assert.equal(vizin.viewFor(ana).messages.length, 1);
+
+  // GPS de Ana "pula" 180 m (dentro de casa): a mensagem continua na tela.
+  clock.advance(2000);
+  vizin.updateLocation(ana, at(-180).lat, at(-180).lng, 10);
+  assert.equal(vizin.viewFor(ana).messages.length, 1);
+
+  // Ana vai embora de verdade (2 km): some.
+  clock.advance(2000);
+  vizin.updateLocation(ana, at(-2000).lat, at(-2000).lng, 10);
+  assert.equal(vizin.viewFor(ana).messages.length, 0);
+});
+
+test('mensagem não recebida nunca por quem chegou depois: entra ao se aproximar', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana', 3000);
+  const bia = person('Bia');
+  vizin.postMessage(bia, 'alguém?');
+  assert.equal(vizin.viewFor(ana).messages.length, 0);
+  clock.advance(2000);
+  vizin.updateLocation(ana, at(30).lat, at(30).lng, 10);
+  assert.equal(vizin.viewFor(ana).messages.length, 1);
+});
+
+test('reenvio com o mesmo cid não duplica; cid fica só para o autor', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana');
+  const bia = person('Bia', 20);
+  const first = vizin.postMessage(ana, 'oi', 'cid-1');
+  // Reenvio imediato (conexão caiu antes do ack): mesmo cid, nem cai no limite de frequência.
+  const again = vizin.postMessage(ana, 'oi', 'cid-1');
+  assert.equal(again, first);
+  assert.equal(vizin.messages.size, 1);
+
+  clock.advance(1000);
+  vizin.postMessage(ana, 'oi', 'cid-2');
+  assert.equal(vizin.messages.size, 2, 'cid diferente é mensagem nova');
+
+  const { messageDto } = require('../src/core');
+  assert.equal(messageDto(first, ana).cid, 'cid-1');
+  assert.equal('cid' in messageDto(first, bia), false);
+});
+
+test('rápido demais devolve erro com retry, para o app tentar de novo', () => {
+  const { vizin, person } = setup();
+  const ana = person('Ana');
+  vizin.postMessage(ana, 'um', 'a');
+  assert.throws(
+    () => vizin.postMessage(ana, 'dois', 'b'),
+    (err) => err instanceof VizinError && err.retry === true,
+  );
+  assert.throws(
+    () => vizin.postMessage(ana, '   ', 'c'),
+    (err) => err instanceof VizinError && err.retry === false,
+  );
+});
+
+test('mensagem usa a melhor leitura de GPS do último minuto', () => {
+  const { vizin, clock, person } = setup();
+  const ana = person('Ana'); // leitura boa (precisão 0) em BASE
+  clock.advance(5000);
+  // Leitura ruim: 400 m ao norte, ±150 m.
+  vizin.updateLocation(ana, at(400).lat, at(400).lng, 150);
+  const msg = vizin.postMessage(ana, 'oi');
+  assert.ok(Math.abs(msg.lat - at(0).lat) < 1e-9, 'carimbada na leitura boa');
+
+  // Passado um minuto, a leitura boa vence e vale a atual.
+  clock.advance(61_000);
+  vizin.updateLocation(ana, at(400).lat, at(400).lng, 150);
+  const later = vizin.postMessage(ana, 'tchau');
+  assert.ok(Math.abs(later.lat - at(400).lat) < 1e-9);
 });
 
 test('reentrar com o token mantém identidade e troca o nome', () => {

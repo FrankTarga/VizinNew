@@ -84,10 +84,30 @@ test('fluxo completo pelo WebSocket, sem vazar coordenadas', async (t) => {
   const own = await bia.next((d) => d.t === 'add');
   assert.equal(own.messages[0].mine, true);
 
+  // Envio com cid: 'add' (com o cid, só para o autor) e depois 'ack'.
+  await new Promise((r) => setTimeout(r, 800));
+  await bia.send({ t: 'msg', text: 'com cid', cid: 'c-1' });
+  const ownAdd = await bia.next((d) => d.t === 'add' && d.messages[0].text === 'com cid');
+  assert.equal(ownAdd.messages[0].cid, 'c-1');
+  assert.deepEqual(await bia.next((d) => d.t === 'ack'), { t: 'ack', cid: 'c-1' });
+  const anaAdd = await ana.next((d) => d.t === 'add' && d.messages[0].text === 'com cid');
+  assert.equal('cid' in anaAdd.messages[0], false);
+
+  // Reenvio do mesmo cid (ex.: depois de reconectar): só 'ack', sem duplicar.
+  await bia.send({ t: 'msg', text: 'com cid', cid: 'c-1' });
+  await bia.next((d) => d.t === 'ack' && d.cid === 'c-1');
+  assert.equal(app.vizin.messages.size, 2);
+
+  // Rápido demais: erro com cid e retry, para o app tentar de novo.
+  await bia.send({ t: 'msg', text: 'a', cid: 'c-2' });
+  await bia.send({ t: 'msg', text: 'b', cid: 'c-3' });
+  const tooFast = await bia.next((d) => d.t === 'error' && d.cid === 'c-3');
+  assert.equal(tooFast.retry, true);
+
   // Ana se afasta 3 km: a mensagem de Bia é removida da tela dela.
   await ana.send({ t: 'loc', ...north(3000) });
   const removed = await ana.next((d) => d.t === 'remove');
-  assert.deepEqual(removed.ids, [add.messages[0].id]);
+  assert.ok(removed.ids.includes(add.messages[0].id));
 
   // Escolher alcance pelo WebSocket muda o modo e o raio.
   await ana.send({ t: 'radius', value: 500 });

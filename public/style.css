@@ -335,6 +335,8 @@ button { cursor: pointer; }
 }
 button.bubble:active { filter: brightness(0.95); }
 .mine .bubble { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.pending .bubble { opacity: 0.55; }
+.pending time { font-style: italic; }
 
 .bubble time {
   margin-left: 8px;

@@ -47,8 +47,11 @@ e as mensagens antigas somem (estão só em memória). Para um app efêmero, iss
 |---|---|
 | Raio de 100 m que cresce para 500 m e 1 km sem atividade nos últimos 15 min (modo automático) | `autoRadius` em [src/core.js](src/core.js) |
 | Tocar no balão do raio abre círculos aninhados (100 m ⊂ 500 m ⊂ 1 km) com quantos vizins há em cada um; a pessoa escolhe um ou volta ao automático | `setRadius` + `tiers` em `viewFor` |
-| Contador "N vizins por perto" (quem está com o app aberto dentro do raio) | `viewFor` |
-| Mensagens somem após 2 h ou quando você sai do raio delas | `viewFor` + `sweep` |
+| Conversa nunca é de mão única: cada par usa o mesmo alcance (os dois no automático → o maior; um escolheu → a escolha dele; os dois escolheram → o menor) | `pairRadius` |
+| Contador "N vizins por perto" pela mesma regra de par, então bate com a conversa | `viewFor` |
+| Mensagens somem após 2 h ou quando você se afasta de verdade (oscilação de GPS não apaga o que já chegou) | `viewFor` (`seen` + `leaveMarginMeters`) + `sweep` |
+| Precisão do GPS vira folga de até 150 m por pessoa; a mensagem usa a melhor leitura do último minuto | `gap`, `sendingFix` |
+| Envio confiável: cada mensagem tem um `cid`, fica como "enviando…" até o `ack`, é reenviada após reconectar e o servidor não duplica | `postMessage` + fila em [public/app.js](public/app.js) |
 | Bloquear; denunciar (também bloqueia); shadowban após 3 denúncias | `block`, `report`, `isShadowbanned` |
 | Coordenadas só entram no servidor, nunca saem | `messageDto` + teste em [test/server.test.js](test/server.test.js) |
 
@@ -60,3 +63,6 @@ Limites conhecidos (aceitáveis para brincadeira entre amigos):
 - Quem falsificar o GPS consegue estimar onde os outros estão observando o contador.
 - O shadowban vale por identidade do navegador: limpar os dados do site gera uma identidade nova.
 - O cálculo percorre todo mundo a cada mudança. Funciona bem até algumas centenas de pessoas simultâneas.
+- Tudo fica em memória. O plano grátis do Render pode reiniciar o servidor a qualquer momento e, em cada deploy,
+  a instância antiga e a nova convivem por até ~60 s: nesse intervalo duas pessoas podem cair em processos
+  diferentes e não se ver até reconectar. O servidor avisa os apps ao encerrar (código 1012) para eles reconectarem logo.

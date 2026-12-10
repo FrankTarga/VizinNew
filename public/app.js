@@ -35,8 +35,16 @@
     lastLocAt: 0,
     locTimer: null,
     messages: new Map(),
+    // Mensagens que eu escrevi e o servidor ainda não confirmou: { cid, text, inflightAt }.
+    // Ficam na tela como "enviando…" e são reenviadas depois de reconectar.
+    outbox: [],
+    outboxTimer: null,
+    lastMsgSentAt: 0,
     sheetTarget: null,
   };
+
+  const newCid = () =>
+    (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
   // ---------- utilidades ----------
 
@@ -187,6 +195,63 @@
     if (state.ws && state.ws.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify(data));
   }
 
+  // ---------- fila de envio ----------
+  // Uma mensagem por vez, com espaço de 800 ms (o servidor recusa mais rápido que 700 ms).
+  // Cada uma leva um cid; o servidor confirma com 'ack' e ignora reenvios do mesmo cid.
+
+  const SEND_SPACING_MS = 800;
+  const ACK_TIMEOUT_MS = 8000;
+
+  function flushOutbox() {
+    clearTimeout(state.outboxTimer);
+    state.outboxTimer = null;
+    if (!state.welcomed || state.outbox.some((i) => i.inflightAt)) return;
+    const item = state.outbox[0];
+    if (!item) return;
+    const wait = state.lastMsgSentAt + SEND_SPACING_MS - Date.now();
+    if (wait > 0) {
+      state.outboxTimer = setTimeout(flushOutbox, wait);
+      return;
+    }
+    item.inflightAt = Date.now();
+    state.lastMsgSentAt = item.inflightAt;
+    send({ t: 'msg', text: item.text, cid: item.cid });
+    // Sem confirmação no prazo: confere a conexão (se estiver morta, reconecta e reenvia).
+    setTimeout(() => {
+      if (state.outbox.includes(item) && item.inflightAt) {
+        item.inflightAt = 0;
+        checkConnection();
+        flushOutbox();
+      }
+    }, ACK_TIMEOUT_MS);
+  }
+
+  function confirmSent(cid) {
+    const before = state.outbox.length;
+    state.outbox = state.outbox.filter((i) => i.cid !== cid);
+    if (state.outbox.length !== before) {
+      render();
+      flushOutbox();
+    }
+  }
+
+  function sendFailed(cid, message, retry) {
+    const item = state.outbox.find((i) => i.cid === cid);
+    if (!item) return;
+    if (retry) {
+      // Rápido demais: tenta de novo daqui a pouco, sem perder nada.
+      item.inflightAt = 0;
+      state.lastMsgSentAt = Date.now();
+      flushOutbox();
+      return;
+    }
+    state.outbox = state.outbox.filter((i) => i !== item);
+    if (!els.text.value) els.text.value = item.text; // devolve o texto para corrigir
+    render();
+    toast(message);
+    flushOutbox();
+  }
+
   function connect() {
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = null;
@@ -274,13 +339,23 @@
         els.status.hidden = true;
         state.messages.clear(); // o servidor reenvia tudo o que ainda está visível
         render();
+        // Reenvia o que ficou sem confirmação (o servidor ignora o que já recebeu).
+        for (const item of state.outbox) item.inflightAt = 0;
+        flushOutbox();
         break;
       case 'meta':
         renderMeta(data);
         break;
       case 'add':
-        for (const m of data.messages) state.messages.set(m.id, m);
+        for (const m of data.messages) {
+          state.messages.set(m.id, m);
+          if (m.cid) state.outbox = state.outbox.filter((i) => i.cid !== m.cid);
+        }
         render(data.messages.some((m) => m.mine));
+        flushOutbox(); // a confirmada saiu da fila: manda a próxima
+        break;
+      case 'ack':
+        confirmSent(data.cid);
         break;
       case 'remove':
         for (const id of data.ids) state.messages.delete(id);
@@ -289,6 +364,8 @@
       case 'error':
         if (!state.welcomed) {
           showJoin(data.message);
+        } else if (data.cid) {
+          sendFailed(data.cid, data.message, data.retry);
         } else {
           toast(data.message);
         }
@@ -419,8 +496,25 @@
       prev = m;
     }
 
+    // Minhas mensagens ainda não confirmadas, no fim da conversa.
+    for (const item of state.outbox) {
+      const li = document.createElement('li');
+      li.className = 'msg mine pending';
+      if (!prev || !prev.mine) li.classList.add('first');
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      const text = document.createElement('span');
+      text.textContent = item.text;
+      const status = document.createElement('time');
+      status.textContent = 'enviando…';
+      bubble.append(text, status);
+      li.append(bubble);
+      frag.append(li);
+      prev = { mine: true };
+    }
+
     els.list.replaceChildren(frag);
-    els.empty.hidden = list.length > 0;
+    els.empty.hidden = list.length + state.outbox.length > 0;
     if (forceScroll || nearBottom) feed.scrollTop = feed.scrollHeight;
   }
 
@@ -467,12 +561,11 @@
     e.preventDefault();
     const text = els.text.value.trim();
     if (!text) return;
-    if (!state.welcomed) {
-      toast('Sem conexão. Tentando de novo…');
-      return;
-    }
-    send({ t: 'msg', text });
+    // Entra na fila mesmo sem conexão: sai assim que reconectar.
+    state.outbox.push({ cid: newCid(), text, inflightAt: 0 });
     els.text.value = '';
+    render(true);
+    flushOutbox();
   });
 
   els.list.addEventListener('click', (e) => {
